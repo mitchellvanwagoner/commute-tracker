@@ -321,7 +321,7 @@ const Charts = (() => {
             ? ""
             : `<div class="t-row">Fastest <b>${formatValue(row.min)}</b> &middot; Slowest <b>${formatValue(row.max)}</b></div>` +
               `<div class="t-row">${row.samples ?? 0} sample${row.samples === 1 ? "" : "s"}</div>`) +
-          overlayRow(overlay?.[index], formatValue, unit)
+          overlayRow(overlay?.[index], overlayLabel, projectedLabel, formatValue, unit)
       );
     });
     hitArea.addEventListener("mouseleave", () => {
@@ -371,9 +371,9 @@ const Charts = (() => {
     }
   }
 
-  function overlayRow(point, formatValue, unit) {
+  function overlayRow(point, overlayLabel, projectedLabel, formatValue, unit) {
     if (!point) return "";
-    const label = point.measured ? "Today" : "Today, projected";
+    const label = point.measured ? overlayLabel : projectedLabel;
     return `<div class="t-row">${label} <b>${formatValue(point.value)} ${unit}</b></div>`;
   }
 

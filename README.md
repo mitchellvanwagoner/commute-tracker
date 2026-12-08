@@ -16,7 +16,8 @@ process, and the database sits on a volume so history survives rebuilds.
 - **Daily commute range** — a band of each day's fastest-to-slowest trip with the
   daily average drawn through it, so a bad week is obvious at a glance.
 - **Time-of-day profile** — the usual curve for each day of the week, opening on
-  today's with today drawn over it. Pick another weekday to compare, or all days
+  today's with today drawn over it. Pick an earlier day to see how it went this
+  week against its usual curve (the week starts over on Monday), or all days
   together. This is the chart that answers "what time should I leave?"
 - **Average by weekday** — which day of the week costs you the most.
 - **Daily table** and a **CSV export** of every raw sample.

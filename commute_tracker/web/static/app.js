@@ -156,6 +156,14 @@ function curveSource(curve) {
   return `The usual ${name}, from ${count} so far blended with ${recent} of every kind.`;
 }
 
+/** An earlier day this week, as measured: one entry per chart row. */
+function actualOverlay(curve) {
+  const byTime = new Map(curve.actual.points.map((p) => [p.local_time, minutes(p.seconds)]));
+  return curve.points.map(({ local_time }) =>
+    byTime.has(local_time) ? { value: byTime.get(local_time), measured: true } : null
+  );
+}
+
 function renderTimeOfDay(stats) {
   const curves = stats.weekday_curves ?? [];
   const curve = selectedCurve(stats);
@@ -199,6 +207,12 @@ function renderTimeOfDay(stats) {
   }
 
   const name = WEEKDAY_NAMES[curve.weekday];
+  // Today is projected from its own weekday's curve, so it is drawn only there.
+  // Days already past this week keep what they measured until Monday.
+  const isToday = curve.weekday === today;
+  let overlay = null;
+  if (isToday) overlay = todayOverlay(curve.points, stats);
+  else if (curve.actual) overlay = actualOverlay(curve);
   $("tod-sub").textContent = curveSource(curve);
   Charts.bandChart(
     $("chart-tod"),
@@ -213,10 +227,8 @@ function renderTimeOfDay(stats) {
       bandLabel: "Usual middle half at that time",
       lineLabel: `Usual ${name}`,
       valueLabel: "Usual",
-      // Today is projected from its own weekday's curve; over another
-      // weekday's it would be read against the wrong one.
-      overlay: curve.weekday === today ? todayOverlay(curve.points, stats) : null,
-      overlayLabel: "Today",
+      overlay,
+      overlayLabel: isToday || !curve.actual ? "Today" : `This ${name}, ${dayLabel(curve.actual.local_date)}`,
       projectedLabel: "Today, projected",
     }
   );

@@ -402,3 +402,54 @@ def test_weekday_curves_are_the_ones_the_report_projects_from(db, route):
 def test_there_are_no_weekday_curves_without_enough_history(db, route):
     add_day(db, route, THURSDAY - timedelta(days=1), LIGHT)
     assert weekday_curves(db, route, today=THURSDAY) == []
+
+
+def curves_on(db, route, today):
+    return {c["weekday"]: c for c in weekday_curves(db, route, today=today)}
+
+
+def test_earlier_days_this_week_keep_what_they_measured(db, route):
+    seed_weeks(db, route, THURSDAY, 12)
+    add_day(db, route, THURSDAY, HEAVY[:2])
+
+    curves = curves_on(db, route, THURSDAY)
+    assert {day: c["actual"] and c["actual"]["local_date"] for day, c in curves.items()} == {
+        "mon": "2026-02-09",
+        "tue": "2026-02-10",
+        "wed": "2026-02-11",
+        "thu": None,  # today, which the report draws
+        "fri": None,  # last Friday belongs to last week
+    }
+    assert [p["local_time"] for p in curves["mon"]["actual"]["points"]] == [
+        "07:00", "07:15", "07:30", "07:45", "08:00",
+    ]  # fmt: skip
+
+
+def test_the_week_lasts_through_sunday_and_resets_on_monday(db, route):
+    monday = THURSDAY + timedelta(days=4)
+    seed_weeks(db, route, monday, 12)
+
+    sunday = curves_on(db, route, monday - timedelta(days=1))
+    assert all(curve["actual"] for curve in sunday.values())
+    assert not any(curve["actual"] for curve in curves_on(db, route, monday).values())
+
+
+def test_an_earlier_day_is_compared_with_the_curve_from_before_it(db, route):
+    """A freak Monday must not drag the usual Monday toward itself."""
+    monday = THURSDAY - timedelta(days=3)
+    seed_weeks(db, route, monday, 12)
+    before = curves_on(db, route, monday)["mon"]
+    add_day(db, route, monday, [6000] * 5)
+
+    after = curves_on(db, route, THURSDAY)["mon"]
+    assert after["points"] == before["points"]
+    assert after["weekday_days"] == before["weekday_days"] == 12
+    assert [p["seconds"] for p in after["actual"]["points"]] == [6000] * 5
+
+
+def test_a_first_week_falls_back_to_the_curve_there_is_now(db, route):
+    monday = THURSDAY - timedelta(days=3)
+    for offset in range(5):
+        add_day(db, route, monday + timedelta(days=offset), LIGHT)
+    curve = curves_on(db, route, monday + timedelta(days=5))["mon"]
+    assert curve["actual"]["local_date"] == monday.isoformat()

@@ -421,7 +421,9 @@ def _load_history(db, route: Route, today: date, baseline_days: int) -> list[dic
     part of today's day, and must be neither projected into it nor averaged
     into what it is judged against.
     """
-    reach = max(baseline_days, 7 * WEEKDAY_WEEKS)
+    # A week more than is needed for today: weekday_curves also asks what was
+    # usual as of each earlier day this week.
+    reach = max(baseline_days, 7 * WEEKDAY_WEEKS) + 7
     rows = db.samples(
         route.id,
         since=(today - timedelta(days=reach)).isoformat(),
@@ -440,7 +442,7 @@ def usual_day(
     baseline_days: int = 30,
     min_baseline_days: int = 5,
 ) -> UsualDay | None:
-    """What ``weekday`` normally looks like, as of ``today``.
+    """What ``weekday`` normally looks like, from the days before ``today``.
 
     Blends two views of the history: every day in the last ``baseline_days``,
     and this weekday alone over the last WEEKDAY_WEEKS weeks. The weekday's
@@ -449,6 +451,7 @@ def usual_day(
 
     Returns None while neither view has ``min_baseline_days`` days in it.
     """
+    history = [row for row in history if row["local_date"] < today.isoformat()]
     every_since = (today - timedelta(days=baseline_days)).isoformat()
     same_since = (today - timedelta(weeks=WEEKDAY_WEEKS)).isoformat()
     every = [row for row in history if row["local_date"] >= every_since]
@@ -510,21 +513,40 @@ def weekday_curves(
 
     The same curves :func:`build_report` projects from, for the dashboard to
     draw. A weekday without enough history to have a curve is left out.
+
+    A weekday already past this week (weeks start on Monday) also carries what
+    it measured, as ``actual``, and its curve is the one from before that day:
+    a bad Monday is compared with the Mondays it followed, not with an average
+    it has since been mixed into.
     """
     today = today or datetime.now(route.tzinfo).date()
     history = _load_history(db, route, today, baseline_days)
     present = set(route.days) | {row["weekday"] for row in history}
+    monday = today - timedelta(days=today.weekday())
     curves = []
     for weekday in WEEKDAY_KEYS:
         if weekday not in present:
             continue
-        usual = usual_day(
-            history,
-            weekday,
-            today=today,
-            baseline_days=baseline_days,
-            min_baseline_days=min_baseline_days,
-        )
+        day = monday + timedelta(days=WEEKDAY_KEYS.index(weekday))
+        actual = {}
+        if day < today:
+            day_iso = day.isoformat()
+            actual = _mean_by_time(row for row in history if row["local_date"] == day_iso)
+
+        def as_of(when: date, weekday: str = weekday) -> UsualDay | None:
+            return usual_day(
+                history,
+                weekday,
+                today=when,
+                baseline_days=baseline_days,
+                min_baseline_days=min_baseline_days,
+            )
+
+        usual = as_of(day) if actual else as_of(today)
+        # Too little history back then, or a schedule that changed that day:
+        # today's curve covers the times that one is missing.
+        if actual and (usual is None or not set(actual) <= set(usual.profile)):
+            usual = as_of(today)
         if usual is None:
             continue
         # Smoothed alike, so the band stays wrapped around the line.
@@ -544,6 +566,15 @@ def weekday_curves(
                     }
                     for key in sorted(line, key=_clock_minutes)
                 ],
+                "actual": {
+                    "local_date": day.isoformat(),
+                    "points": [
+                        {"local_time": key, "seconds": actual[key]}
+                        for key in sorted(actual, key=_clock_minutes)
+                    ],
+                }
+                if actual
+                else None,
             }
         )
     return curves
