@@ -1,6 +1,8 @@
 /* Dashboard controller: fetch stats, fill the tiles, draw the three charts. */
 
-const state = { routes: [], routeId: null, days: 30, stats: null };
+// todDay is the weekday picked on the time-of-day chart: a weekday key, "all",
+// or null to follow today.
+const state = { routes: [], routeId: null, days: 30, stats: null, todDay: null };
 
 const $ = (id) => document.getElementById(id);
 
@@ -108,7 +110,9 @@ function renderReport(report) {
     const direction = report.delta_percent >= 0 ? "slower" : "faster";
     parts.push(
       `${lead} ${(dayAvg / 60).toFixed(1)} min, ` +
-        `${Math.abs(report.delta_percent).toFixed(0)}% ${direction} than normal`
+        `${Math.abs(report.delta_percent).toFixed(0)}% ${direction} than ${
+          report.weekday_weight > 0 ? `a normal ${WEEKDAY_NAMES[report.weekday]}` : "normal"
+        }`
     );
   } else if (report.samples) {
     parts.push(`today ${(report.avg_seconds / 60).toFixed(1)} min`);
@@ -136,6 +140,88 @@ function todayOverlay(rows, stats) {
   return rows.map((row) => byTime.get(row.local_time) ?? null);
 }
 
+/** The weekday curve to draw, or null for every day together. */
+function selectedCurve(stats) {
+  const wanted = state.todDay ?? stats.report?.weekday;
+  return (stats.weekday_curves ?? []).find((curve) => curve.weekday === wanted) ?? null;
+}
+
+/** What a weekday curve was drawn from, for the line under the chart title. */
+function curveSource(curve) {
+  const name = WEEKDAY_NAMES[curve.weekday];
+  const count = `${curve.weekday_days} ${name}${curve.weekday_days === 1 ? "" : "s"}`;
+  const recent = `the last ${curve.days} tracked day${curve.days === 1 ? "" : "s"}`;
+  if (curve.weight >= 1) return `The usual ${name}, from the last ${count}.`;
+  if (!curve.weekday_days) return `No ${name}s recorded yet, so this is ${recent} of every kind.`;
+  return `The usual ${name}, from ${count} so far blended with ${recent} of every kind.`;
+}
+
+function renderTimeOfDay(stats) {
+  const curves = stats.weekday_curves ?? [];
+  const curve = selectedCurve(stats);
+  const today = stats.report?.weekday;
+
+  $("tod-field").hidden = !curves.length;
+  $("tod-select").innerHTML = [
+    ...curves.map(
+      ({ weekday }) =>
+        `<option value="${weekday}">${WEEKDAY_NAMES[weekday]}${weekday === today ? " (today)" : ""}</option>`
+    ),
+    '<option value="all">All days</option>',
+  ].join("");
+  $("tod-select").value = curve?.weekday ?? "all";
+
+  if (!curve) {
+    $("tod-sub").textContent =
+      "Every sample time in the tracked window, aggregated across all days, with today drawn over it.";
+    Charts.bandChart(
+      $("chart-tod"),
+      stats.time_of_day.map((row) => ({
+        label: row.local_time,
+        lo: minutes(row.p25_seconds),
+        hi: minutes(row.p75_seconds),
+        min: minutes(row.min_seconds),
+        max: minutes(row.max_seconds),
+        avg: minutes(row.avg_seconds),
+        samples: row.samples,
+      })),
+      {
+        tooltip: (row) => `Departing ${row.label}`,
+        bandLabel: "Middle half of days at that time",
+        lineLabel: "Average at that time",
+        overlay: todayOverlay(stats.time_of_day, stats),
+        overlayLabel: "Today",
+        projectedLabel: "Today, projected",
+        emptyMessage: "No samples yet.",
+      }
+    );
+    return;
+  }
+
+  const name = WEEKDAY_NAMES[curve.weekday];
+  $("tod-sub").textContent = curveSource(curve);
+  Charts.bandChart(
+    $("chart-tod"),
+    curve.points.map((point) => ({
+      label: point.local_time,
+      lo: minutes(point.p25_seconds),
+      hi: minutes(point.p75_seconds),
+      avg: minutes(point.seconds),
+    })),
+    {
+      tooltip: (row) => `${name}, departing ${row.label}`,
+      bandLabel: "Usual middle half at that time",
+      lineLabel: `Usual ${name}`,
+      valueLabel: "Usual",
+      // Today is projected from its own weekday's curve; over another
+      // weekday's it would be read against the wrong one.
+      overlay: curve.weekday === today ? todayOverlay(curve.points, stats) : null,
+      overlayLabel: "Today",
+      projectedLabel: "Today, projected",
+    }
+  );
+}
+
 function renderCharts(stats) {
   Charts.bandChart(
     $("chart-daily"),
@@ -158,27 +244,7 @@ function renderCharts(stats) {
     }
   );
 
-  Charts.bandChart(
-    $("chart-tod"),
-    stats.time_of_day.map((row) => ({
-      label: row.local_time,
-      lo: minutes(row.p25_seconds),
-      hi: minutes(row.p75_seconds),
-      min: minutes(row.min_seconds),
-      max: minutes(row.max_seconds),
-      avg: minutes(row.avg_seconds),
-      samples: row.samples,
-    })),
-    {
-      tooltip: (row) => `Departing ${row.label}`,
-      bandLabel: "Middle half of days at that time",
-      lineLabel: "Average at that time",
-      overlay: todayOverlay(stats.time_of_day, stats),
-      overlayLabel: "Today",
-      projectedLabel: "Today, projected",
-      emptyMessage: "No samples yet.",
-    }
-  );
+  renderTimeOfDay(stats);
 
   Charts.barChart(
     $("chart-weekday"),
@@ -327,6 +393,7 @@ function showEmptyState() {
   $("today-status").hidden = true;
   $("table-wrap").innerHTML = "";
   $("failures-card").hidden = true;
+  $("tod-field").hidden = true;
   for (const id of ["chart-daily", "chart-tod", "chart-weekday"]) {
     $(id).innerHTML = '<p class="empty">Nothing to chart yet.</p>';
   }
@@ -353,12 +420,20 @@ async function init() {
 
   $("route-select").addEventListener("change", (event) => {
     state.routeId = event.target.value;
+    state.todDay = null;
     renderRouteLine();
     refresh();
   });
   $("range-select").addEventListener("change", (event) => {
     state.days = event.target.value ? Number(event.target.value) : null;
     refresh();
+  });
+  $("tod-select").addEventListener("change", (event) => {
+    // Picking today goes back to following it, so a dashboard left open
+    // overnight moves on to tomorrow's curve.
+    const picked = event.target.value;
+    state.todDay = picked === state.stats?.report?.weekday ? null : picked;
+    if (state.stats) renderTimeOfDay(state.stats);
   });
   $("table-toggle").addEventListener("click", () => {
     const wrap = $("table-wrap");

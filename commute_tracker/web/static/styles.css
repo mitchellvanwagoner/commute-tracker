@@ -94,6 +94,10 @@ p  { margin: 0; }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
 
 .field { display: flex; flex-direction: column; gap: 4px; }
+.field[hidden] { display: none; }
+/* Beside a card title: as wide as its longest option, never squeezed. */
+.card-head .field { flex: none; }
+.card-head .field select { width: auto; }
 .field > span { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
 
 select, .button {

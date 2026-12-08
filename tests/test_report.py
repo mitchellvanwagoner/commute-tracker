@@ -1,11 +1,19 @@
 from datetime import date, datetime, timedelta, timezone
+from statistics import mean
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
 from commute_tracker.config import Route
 from commute_tracker.db import Database
-from commute_tracker.report import build_report, classify, directions_url, fit_curve
+from commute_tracker.report import (
+    blend_profiles,
+    build_report,
+    classify,
+    directions_url,
+    fit_curve,
+    weekday_curves,
+)
 
 TZ = timezone(timedelta(hours=-8))
 
@@ -298,3 +306,99 @@ def test_the_curve_smooths_noise_out_of_the_usual_profile():
 def test_a_short_profile_drops_the_curve_degree_and_passes_through_every_point():
     profile = {"07:00": 1200.0, "07:30": 1800.0, "08:00": 1500.0}
     assert fit_curve(profile) == pytest.approx(profile)
+
+
+# --- Weekday curves -------------------------------------------------------
+
+THURSDAY = date(2026, 2, 12)
+LIGHT = [1200, 1260, 1320, 1260, 1200]
+HEAVY = [1500, 1800, 2400, 2100, 1800]
+
+
+def seed_weeks(db, route, today, weeks, *, heavy="thu"):
+    """Mon-Fri for ``weeks`` weeks: one heavy weekday with its own shape, four light."""
+    for offset in range(1, 7 * weeks + 1):
+        day = today - timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        shape = HEAVY if day.strftime("%a").lower() == heavy else LIGHT
+        wobble = 20 * (offset // 7 % 3 - 1)
+        add_day(db, route, day, [s + wobble for s in shape])
+
+
+def test_a_usual_heavy_thursday_is_yellow_and_follows_the_thursday_curve(db, route):
+    seed_weeks(db, route, THURSDAY, 12)
+    add_day(db, route, THURSDAY, HEAVY[:2])
+
+    report = build_report(db, route, today=THURSDAY)
+    assert (report.weekday, report.weekday_days, report.weekday_weight) == ("thu", 12, 1.0)
+    assert report.severity == "yellow"
+    assert [p["seconds"] for p in report.projection] == pytest.approx(HEAVY, abs=25)
+    assert "over the last 12 Thursdays" in report.body()
+    assert "the usual Thursday curve" in report.body()
+
+
+def test_the_same_traffic_on_a_monday_is_red(db, route):
+    monday = THURSDAY + timedelta(days=4)
+    seed_weeks(db, route, monday, 12)
+    add_day(db, route, monday, HEAVY)
+
+    report = build_report(db, route, today=monday)
+    assert report.severity == "red"
+    assert report.baseline_avg_seconds == pytest.approx(mean(LIGHT), abs=10)
+
+
+def test_a_thin_weekday_is_blended_by_how_many_there_are(db, route):
+    """Three of the six Thursdays it takes: half Thursday, half every day."""
+    seed_weeks(db, route, THURSDAY, 3)
+
+    report = build_report(db, route, today=THURSDAY)
+    every_day = (4 * mean(LIGHT) + mean(HEAVY)) / 5
+    assert report.weekday_weight == pytest.approx(0.5)
+    assert report.baseline_avg_seconds == pytest.approx((every_day + mean(HEAVY)) / 2)
+
+
+def test_weekday_history_stops_at_twelve_weeks(db, route):
+    seed_weeks(db, route, THURSDAY, 12)
+    add_day(db, route, THURSDAY - timedelta(weeks=13), [9000] * 5)
+    assert build_report(db, route, today=THURSDAY).weekday_days == 12
+
+
+def test_a_once_a_week_route_is_scored_on_its_own_weekday(db, route):
+    """Four Thursdays in 30 days is under the minimum; twelve weeks of them is not."""
+    for weeks in range(1, 9):
+        add_day(db, route, THURSDAY - timedelta(weeks=weeks), [s + weeks for s in HEAVY])
+    add_day(db, route, THURSDAY, [s + 5 for s in HEAVY])
+
+    report = build_report(db, route, today=THURSDAY)
+    assert report.severity == "yellow"
+    assert report.weekday_weight == 1.0
+
+
+def test_blending_keeps_only_current_times_and_fills_gaps_from_neighbours():
+    every_day = {"07:00": 1000.0, "07:15": 1000.0, "07:30": 1000.0}
+    weekday = {"07:00": 1200.0, "07:10": 9000.0, "07:30": 1400.0}
+    assert blend_profiles(every_day, weekday, 1.0) == pytest.approx(
+        {"07:00": 1200, "07:15": 1300, "07:30": 1400}
+    )
+    assert blend_profiles(every_day, weekday, 0.5)["07:00"] == pytest.approx(1100)
+    assert blend_profiles(every_day, {}, 0.0) == every_day
+
+
+def test_weekday_curves_are_the_ones_the_report_projects_from(db, route):
+    seed_weeks(db, route, THURSDAY, 12)
+    add_day(db, route, THURSDAY, [1600])
+
+    curves = {c["weekday"]: c for c in weekday_curves(db, route, today=THURSDAY)}
+    assert list(curves) == ["mon", "tue", "wed", "thu", "fri"]
+    report = build_report(db, route, today=THURSDAY)
+    for point, projected in zip(curves["thu"]["points"], report.projection, strict=True):
+        assert point["p25_seconds"] <= point["seconds"] <= point["p75_seconds"]
+        if not projected["measured"]:
+            assert projected["seconds"] == pytest.approx(report.curve_scale * point["seconds"])
+    assert max(p["seconds"] for p in curves["mon"]["points"]) < 1400
+
+
+def test_there_are_no_weekday_curves_without_enough_history(db, route):
+    add_day(db, route, THURSDAY - timedelta(days=1), LIGHT)
+    assert weekday_curves(db, route, today=THURSDAY) == []

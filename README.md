@@ -15,8 +15,9 @@ process, and the database sits on a volume so history survives rebuilds.
 - **Headline stats** — average, fastest, slowest, median, 90th percentile, spread.
 - **Daily commute range** — a band of each day's fastest-to-slowest trip with the
   daily average drawn through it, so a bad week is obvious at a glance.
-- **Time-of-day profile** — every sample time in the window aggregated across all
-  days. This is the chart that answers "what time should I leave?"
+- **Time-of-day profile** — the usual curve for each day of the week, opening on
+  today's with today drawn over it. Pick another weekday to compare, or all days
+  together. This is the chart that answers "what time should I leave?"
 - **Average by weekday** — which day of the week costs you the most.
 - **Daily table** and a **CSV export** of every raw sample.
 - **Today's status** — a colored dot and a plain-English verdict, the same one the
@@ -191,7 +192,7 @@ Google Maps link that opens the route in the Maps app.
 
     Busier than normal
     Today  avg 38.6 min  (best 32.8, worst 43.1) from 9 samples
-    Normal 35.8 min ± 1.8 over the last 21 days
+    Normal Thursday 35.8 min ± 1.8 over the last 9 Thursdays
     Today is +2.7 min vs normal
 
 ### Severity
@@ -201,9 +202,16 @@ measured in standard deviations rather than a flat percentage — so a route tha
 swings by ten minutes either way as a matter of course does not cry wolf, while a
 normally metronomic route flags a smaller slip.
 
+Normal means normal *for that day of the week*: if Thursdays are always heavier
+than Mondays, an ordinary Thursday is still yellow. Each weekday is drawn from
+its own last 12 weeks. Until there are six of it, it is blended with the recent
+days of every kind, one sixth more of its own with each one recorded — so a new
+route has a usable curve in its first week, and it never jumps. Only sample times
+inside the route's current window count.
+
 While the window is still running, the day is judged on where it is heading
 rather than its average so far (which, holding only the early fast trips, would
-always read light). A quartic is fitted to the usual duration at each clock
+always read light). A quartic is fitted to that weekday's usual duration at each clock
 time, scaled to best match today's samples, and read off at the times still to
 come. A day at 1.2× the usual curve is also climbing 1.2× as steeply, so a
 morning getting worse faster than normal projects a widening gap. The dashboard
@@ -218,7 +226,7 @@ projected.
 | ⚪ grey | Not enough history yet | fewer than `NOTIFY_MIN_BASELINE_DAYS` of data, or no samples today |
 
 Tune with `NOTIFY_THRESHOLD_SIGMA` (default `1.0`), `NOTIFY_BASELINE_DAYS`
-(default 30) and `NOTIFY_MIN_BASELINE_DAYS` (default 5). Red notifications are
+(default 30; the every-day half of the blend) and `NOTIFY_MIN_BASELINE_DAYS` (default 5). Red notifications are
 sent at high priority so they can break through quiet hours; grey ones are sent
 quietly.
 

@@ -268,6 +268,10 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
             "daily": db.daily_stats(route_id, days=days, today=today),
             "time_of_day": db.time_of_day_stats(route_id, days=days, today=today),
             "weekday": db.weekday_stats(route_id, days=days, today=today),
+            # What the projection is read from, one curve per weekday. These keep
+            # their own lookback: ``days`` is the range being browsed, and a
+            # 7-day view must not change what a normal Monday is.
+            "weekday_curves": tracker.weekday_curves_for(configured) if configured else [],
             # Drawn over the time-of-day profile, so today can be read against
             # the usual curve as it happens.
             "today": db.samples(route_id, since=today.isoformat(), until=today.isoformat())

@@ -171,6 +171,7 @@ const Charts = (() => {
       tooltip = (row) => row.label,
       bandLabel = "Middle half of trips",
       lineLabel = "Average",
+      valueLabel = "Average",
       emptyMessage = "No samples yet.",
       overlay = null,
       overlayLabel = "Today",
@@ -313,10 +314,13 @@ const Charts = (() => {
       showTooltip(
         event,
         `<div class="t-title">${tooltip(row)}</div>` +
-          `<div class="t-row">Average <b>${formatValue(row.avg)} ${unit}</b></div>` +
+          `<div class="t-row">${valueLabel} <b>${formatValue(row.avg)} ${unit}</b></div>` +
           `<div class="t-row">Middle half <b>${formatValue(row.lo)}</b> &ndash; <b>${formatValue(row.hi)}</b></div>` +
-          `<div class="t-row">Fastest <b>${formatValue(row.min)}</b> &middot; Slowest <b>${formatValue(row.max)}</b></div>` +
-          `<div class="t-row">${row.samples ?? 0} sample${row.samples === 1 ? "" : "s"}</div>` +
+          // A modelled curve has no single fastest trip or sample count to report.
+          (row.min == null
+            ? ""
+            : `<div class="t-row">Fastest <b>${formatValue(row.min)}</b> &middot; Slowest <b>${formatValue(row.max)}</b></div>` +
+              `<div class="t-row">${row.samples ?? 0} sample${row.samples === 1 ? "" : "s"}</div>`) +
           overlayRow(overlay?.[index], formatValue, unit)
       );
     });

@@ -164,3 +164,7 @@ def test_stats_carries_todays_samples_for_the_overlay(client):
     stats = client.get("/api/stats").json()
     assert stats["today"] == []
     assert stats["report"]["projection"] == []
+
+
+def test_stats_has_no_weekday_curves_before_there_is_a_baseline(client):
+    assert client.get("/api/stats").json()["weekday_curves"] == []

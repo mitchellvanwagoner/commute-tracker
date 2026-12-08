@@ -20,7 +20,7 @@ from .db import Database
 from .geocode import AddressSuggester
 from .maps import BudgetExceededError, MapsError, RoutesClient
 from .notify import Notifier, deliver, notifiers_from_env
-from .report import Report, build_report
+from .report import Report, build_report, weekday_curves
 from .routes import RouteStore
 from .usage import FREE_TIER_AUTOCOMPLETE, PLACES_KINDS, CallBudget
 
@@ -155,6 +155,16 @@ class CommuteTracker:
             baseline_days=options.baseline_days,
             min_baseline_days=options.min_baseline_days,
             threshold=options.threshold,
+        )
+
+    def weekday_curves_for(self, route: Route) -> list[dict]:
+        """The usual curve for each weekday, as the report would project from it."""
+        options = self.settings.notify
+        return weekday_curves(
+            self.db,
+            route,
+            baseline_days=options.baseline_days,
+            min_baseline_days=options.min_baseline_days,
         )
 
     async def send_digest(self, route: Route) -> dict[str, str]:

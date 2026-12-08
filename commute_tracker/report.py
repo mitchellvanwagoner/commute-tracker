@@ -9,6 +9,10 @@ through a commute window, so the first few samples are the fastest of the day
 and their average would call every morning light. Instead a smooth curve is
 fitted to what each clock time usually costs, scaled to today's samples so far,
 and read off at the times still to come to project the whole day.
+
+"Usual" means usual for that day of the week: a Thursday is projected from, and
+judged against, Thursdays. Until there are enough of them to stand alone they
+are blended with the recent days of every kind (see :func:`usual_day`).
 """
 
 from __future__ import annotations
@@ -22,8 +26,28 @@ import numpy as np
 from numpy.polynomial import Polynomial
 
 from .config import Route
+from .db import _percentile
 
 MAPS_DIRECTIONS_URL = "https://www.google.com/maps/dir/"
+
+WEEKDAY_NAMES = {
+    "mon": "Monday",
+    "tue": "Tuesday",
+    "wed": "Wednesday",
+    "thu": "Thursday",
+    "fri": "Friday",
+    "sat": "Saturday",
+    "sun": "Sunday",
+}
+WEEKDAY_KEYS = tuple(WEEKDAY_NAMES)
+
+# How far back the same-weekday history reaches. The 30-day baseline holds only
+# about four of any one weekday, too few to average out a single bad morning.
+WEEKDAY_WEEKS = 12
+
+# How many of a weekday it takes to be judged on that weekday alone. Below this
+# its share of the blend is n / WEEKDAY_FULL_DAYS, so nothing ever jumps.
+WEEKDAY_FULL_DAYS = 6
 
 SEVERITY_LABEL = {
     "red": "Busier than normal",
@@ -76,6 +100,11 @@ class Report:
     curve_scale: float | None = None
     # One point per sample time: {"local_time", "seconds", "measured"}.
     projection: tuple[dict, ...] = field(default=())
+    # Which weekday "normal" describes, how many of them it was drawn from, and
+    # their share of it: 0 is every day alike, 1 is that weekday alone.
+    weekday: str | None = None
+    weekday_days: int = 0
+    weekday_weight: float = 0.0
 
     @property
     def label(self) -> str:
@@ -115,6 +144,23 @@ class Report:
         return 100 * self.delta_seconds / self.baseline_avg_seconds
 
     @property
+    def weekday_name(self) -> str | None:
+        """The weekday "normal" is specific to, or None if it is not yet."""
+        return WEEKDAY_NAMES.get(self.weekday) if self.weekday_weight > 0 else None
+
+    def _curve_name(self) -> str:
+        return f"{self.weekday_name} curve" if self.weekday_name else "curve"
+
+    def _baseline_source(self) -> str:
+        every_day = f"the last {self.baseline_days} day{'s' if self.baseline_days != 1 else ''}"
+        if not self.weekday_name:
+            return f"over {every_day}"
+        same = f"{self.weekday_name}{'s' if self.weekday_days != 1 else ''}"
+        if self.weekday_weight >= 1:
+            return f"over the last {self.weekday_days} {same}"
+        return f"from {self.weekday_days} {same} blended with {every_day}"
+
+    @property
     def has_data(self) -> bool:
         return self.samples > 0
 
@@ -151,7 +197,7 @@ class Report:
             if self.curve_scale is not None:
                 pct = 100 * (self.curve_scale - 1)
                 side = "above" if pct >= 0 else "below"
-                line += f", running {abs(pct):.0f}% {side} the usual curve"
+                line += f", running {abs(pct):.0f}% {side} the usual {self._curve_name()}"
             lines.append(line)
         if self.baseline_avg_seconds is not None:
             spread = (
@@ -160,9 +206,9 @@ class Report:
                 else ""
             )
             lines.append(
-                f"Normal {_minutes(self.baseline_avg_seconds):.1f} min{spread} "
-                f"over the last {self.baseline_days} day"
-                f"{'s' if self.baseline_days != 1 else ''}"
+                f"Normal {f'{self.weekday_name} ' if self.weekday_name else ''}"
+                f"{_minutes(self.baseline_avg_seconds):.1f} min{spread} "
+                f"{self._baseline_source()}"
             )
             delta = self.delta_seconds
             sign = "+" if delta >= 0 else "−"
@@ -187,6 +233,9 @@ class Report:
             "baseline_avg_seconds": self.baseline_avg_seconds,
             "baseline_stdev_seconds": self.baseline_stdev_seconds,
             "baseline_days": self.baseline_days,
+            "weekday": self.weekday,
+            "weekday_days": self.weekday_days,
+            "weekday_weight": self.weekday_weight,
             "z_score": self.z_score,
             "projected_avg_seconds": self.projected_avg_seconds,
             "curve_scale": self.curve_scale,
@@ -298,6 +347,208 @@ def _in_window(route: Route, hhmm: str) -> bool:
     return route.window_start <= time(hours, minutes) <= route.window_end
 
 
+@dataclass(frozen=True)
+class UsualDay:
+    """What one weekday normally looks like on a route."""
+
+    weekday: str
+    avg_seconds: float
+    stdev_seconds: float
+    # Days behind the every-day half of the blend, and behind the weekday half.
+    days: int
+    weekday_days: int
+    # The weekday's share of the blend, 0 to 1.
+    weight: float
+    # Usual duration at each clock time, before smoothing.
+    profile: dict[str, float]
+    p25: dict[str, float]
+    p75: dict[str, float]
+
+
+def _blend(every_day: float, weekday: float, weight: float) -> float:
+    return (1 - weight) * every_day + weight * weekday
+
+
+def blend_profiles(
+    every_day: dict[str, float], weekday: dict[str, float], weight: float
+) -> dict[str, float]:
+    """Lean the every-day profile toward one weekday's by ``weight``.
+
+    The weekday is applied as a ratio to the every-day value, which at a time
+    both have measured is a plain weighted average. At a time the weekday has
+    not measured (the schedule changed, a lookup failed) the ratio is taken from
+    its neighbours, so the curve does not drop back to every-day traffic for one
+    point in the middle of a heavy Thursday.
+
+    Only the every-day times are kept: the weekday history reaches back further,
+    and may hold times from a schedule the route no longer follows.
+    """
+    if not every_day:
+        return dict(weekday)
+    shared = sorted((key for key in weekday if every_day.get(key)), key=_clock_minutes)
+    if not shared or weight <= 0:
+        return dict(every_day)
+    keys = list(every_day)
+    ratios = np.interp(
+        [_clock_minutes(key) for key in keys],
+        [_clock_minutes(key) for key in shared],
+        [weekday[key] / every_day[key] for key in shared],
+    )
+    return {
+        key: every_day[key] * _blend(1.0, float(ratio), weight)
+        for key, ratio in zip(keys, ratios, strict=True)
+    }
+
+
+def _by_time(samples: list[dict]) -> dict[str, list[int]]:
+    grouped: dict[str, list[int]] = {}
+    for row in samples:
+        grouped.setdefault(row["local_time"], []).append(row["duration_seconds"])
+    return {key: sorted(values) for key, values in grouped.items()}
+
+
+def _daily_averages(samples: list[dict]) -> list[float]:
+    grouped: dict[str, list[int]] = {}
+    for row in samples:
+        grouped.setdefault(row["local_date"], []).append(row["duration_seconds"])
+    return [mean(values) for values in grouped.values()]
+
+
+def _load_history(db, route: Route, today: date, baseline_days: int) -> list[dict]:
+    """Samples before ``today``, as far back as either half of the blend looks.
+
+    Only times still inside the window: an old schedule's sample times are not
+    part of today's day, and must be neither projected into it nor averaged
+    into what it is judged against.
+    """
+    reach = max(baseline_days, 7 * WEEKDAY_WEEKS)
+    rows = db.samples(
+        route.id,
+        since=(today - timedelta(days=reach)).isoformat(),
+        until=(today - timedelta(days=1)).isoformat(),
+        # No cap. Rows come oldest first, so one would drop the newest days.
+        limit=-1,
+    )
+    return [row for row in rows if _in_window(route, row["local_time"])]
+
+
+def usual_day(
+    history: list[dict],
+    weekday: str,
+    *,
+    today: date,
+    baseline_days: int = 30,
+    min_baseline_days: int = 5,
+) -> UsualDay | None:
+    """What ``weekday`` normally looks like, as of ``today``.
+
+    Blends two views of the history: every day in the last ``baseline_days``,
+    and this weekday alone over the last WEEKDAY_WEEKS weeks. The weekday's
+    share grows with each one recorded until it stands alone, so a new route
+    gets a usable curve in its first week and a weekday-specific one later.
+
+    Returns None while neither view has ``min_baseline_days`` days in it.
+    """
+    every_since = (today - timedelta(days=baseline_days)).isoformat()
+    same_since = (today - timedelta(weeks=WEEKDAY_WEEKS)).isoformat()
+    every = [row for row in history if row["local_date"] >= every_since]
+    same = [
+        row for row in history if row["local_date"] >= same_since and row["weekday"] == weekday
+    ]
+    every_averages = _daily_averages(every)
+    same_averages = _daily_averages(same)
+    if max(len(every_averages), len(same_averages)) < max(1, min_baseline_days):
+        return None
+
+    weight = min(1.0, len(same_averages) / WEEKDAY_FULL_DAYS) if every_averages else 1.0
+    if not every_averages:
+        avg = mean(same_averages)
+    elif not same_averages:
+        avg = mean(every_averages)
+    else:
+        avg = _blend(mean(every_averages), mean(same_averages), weight)
+
+    # One day has no spread of its own, so it borrows the other view's.
+    variances = [stdev(a) ** 2 if len(a) > 1 else None for a in (every_averages, same_averages)]
+    every_var, same_var = variances
+    if every_var is None or same_var is None:
+        variance = every_var if every_var is not None else (same_var or 0.0)
+    else:
+        variance = _blend(every_var, same_var, weight)
+
+    every_times, same_times = _by_time(every), _by_time(same)
+
+    def blended(stat) -> dict[str, float]:
+        return blend_profiles(
+            {key: stat(values) for key, values in every_times.items()},
+            {key: stat(values) for key, values in same_times.items()},
+            weight,
+        )
+
+    return UsualDay(
+        weekday=weekday,
+        avg_seconds=avg,
+        stdev_seconds=variance**0.5,
+        days=len(every_averages),
+        weekday_days=len(same_averages),
+        weight=weight,
+        profile=blended(mean),
+        p25=blended(lambda values: _percentile(values, 0.25)),
+        p75=blended(lambda values: _percentile(values, 0.75)),
+    )
+
+
+def weekday_curves(
+    db,
+    route: Route,
+    *,
+    today: date | None = None,
+    baseline_days: int = 30,
+    min_baseline_days: int = 5,
+) -> list[dict]:
+    """The usual curve for each weekday the route has, Monday first.
+
+    The same curves :func:`build_report` projects from, for the dashboard to
+    draw. A weekday without enough history to have a curve is left out.
+    """
+    today = today or datetime.now(route.tzinfo).date()
+    history = _load_history(db, route, today, baseline_days)
+    present = set(route.days) | {row["weekday"] for row in history}
+    curves = []
+    for weekday in WEEKDAY_KEYS:
+        if weekday not in present:
+            continue
+        usual = usual_day(
+            history,
+            weekday,
+            today=today,
+            baseline_days=baseline_days,
+            min_baseline_days=min_baseline_days,
+        )
+        if usual is None:
+            continue
+        # Smoothed alike, so the band stays wrapped around the line.
+        line, low, high = (fit_curve(p) for p in (usual.profile, usual.p25, usual.p75))
+        curves.append(
+            {
+                "weekday": weekday,
+                "days": usual.days,
+                "weekday_days": usual.weekday_days,
+                "weight": usual.weight,
+                "points": [
+                    {
+                        "local_time": key,
+                        "seconds": line[key],
+                        "p25_seconds": low[key],
+                        "p75_seconds": high[key],
+                    }
+                    for key in sorted(line, key=_clock_minutes)
+                ],
+            }
+        )
+    return curves
+
+
 def build_report(
     db,
     route: Route,
@@ -307,7 +558,7 @@ def build_report(
     min_baseline_days: int = 5,
     threshold: float = 1.0,
 ) -> Report:
-    """Score ``today`` for ``route`` against the preceding days' daily averages.
+    """Score ``today`` for ``route`` against what its weekday usually costs.
 
     The baseline is built from *daily averages* rather than individual samples,
     so a day with more samples than usual does not dominate it. Today is scored
@@ -316,45 +567,37 @@ def build_report(
     """
     today = today or datetime.now(route.tzinfo).date()
     today_iso = today.isoformat()
-    since_iso = (today - timedelta(days=baseline_days)).isoformat()
+    weekday = WEEKDAY_KEYS[today.weekday()]
 
     # Explicit date bounds rather than a "last N days" filter: the report must
     # describe the day it is asked about, not the day the query happens to run.
-    rows = db.daily_stats(route.id, since=since_iso, until=today_iso)
-    today_row = next((row for row in rows if row["local_date"] == today_iso), None)
-    prior = [row for row in rows if row["local_date"] < today_iso]
+    today_row = next(iter(db.daily_stats(route.id, since=today_iso, until=today_iso)), None)
+    history = _load_history(db, route, today, baseline_days)
+    usual = usual_day(
+        history,
+        weekday,
+        today=today,
+        baseline_days=baseline_days,
+        min_baseline_days=min_baseline_days,
+    )
 
     projection = None
-    if today_row and len(prior) >= min_baseline_days:
-        samples = db.samples(route.id, since=since_iso, until=today_iso)
-        # Only times still inside the window: an old schedule's sample times
-        # are not part of today's day and must not be projected into it.
-        profile = {
-            key: value
-            for key, value in _mean_by_time(
-                row for row in samples if row["local_date"] < today_iso
-            ).items()
-            if _in_window(route, key)
-        }
-        measured = _mean_by_time(row for row in samples if row["local_date"] == today_iso)
-        projection = project_day(profile, measured)
+    if today_row and usual:
+        measured = _mean_by_time(db.samples(route.id, since=today_iso, until=today_iso))
+        projection = project_day(usual.profile, measured)
 
-    baseline_avg = baseline_sd = z_score = None
-    if len(prior) >= min_baseline_days:
-        averages = [row["avg_seconds"] for row in prior]
-        baseline_avg = mean(averages)
-        baseline_sd = stdev(averages) if len(averages) > 1 else 0.0
-        day_avg = None
-        if projection:
-            day_avg = projection.avg_seconds
-        elif today_row:
-            day_avg = today_row["avg_seconds"]
-        if day_avg is not None and baseline_sd:
-            z_score = (day_avg - baseline_avg) / baseline_sd
-        elif day_avg is not None:
+    z_score = None
+    if today_row and usual:
+        day_avg = projection.avg_seconds if projection else today_row["avg_seconds"]
+        difference = day_avg - usual.avg_seconds
+        if usual.stdev_seconds:
+            z_score = difference / usual.stdev_seconds
+        elif abs(difference) < 1e-6:
+            # Blending leaves rounding dust, which is not movement.
+            z_score = 0.0
+        else:
             # A perfectly steady baseline: any movement at all is the signal.
-            difference = day_avg - baseline_avg
-            z_score = 0.0 if difference == 0 else (threshold + 1) * (1 if difference > 0 else -1)
+            z_score = (threshold + 1) * (1 if difference > 0 else -1)
 
     return Report(
         route_id=route.id,
@@ -365,12 +608,15 @@ def build_report(
         avg_seconds=today_row["avg_seconds"] if today_row else None,
         min_seconds=today_row["min_seconds"] if today_row else None,
         max_seconds=today_row["max_seconds"] if today_row else None,
-        baseline_avg_seconds=baseline_avg,
-        baseline_stdev_seconds=baseline_sd,
-        baseline_days=len(prior),
+        baseline_avg_seconds=usual.avg_seconds if usual else None,
+        baseline_stdev_seconds=usual.stdev_seconds if usual else None,
+        baseline_days=usual.days if usual else 0,
         z_score=z_score,
         maps_url=directions_url(route.origin, route.destination),
         projected_avg_seconds=projection.avg_seconds if projection else None,
         curve_scale=projection.scale if projection else None,
         projection=projection.points if projection else (),
+        weekday=weekday,
+        weekday_days=usual.weekday_days if usual else 0,
+        weekday_weight=usual.weight if usual else 0.0,
     )

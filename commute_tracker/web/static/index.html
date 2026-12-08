@@ -56,9 +56,15 @@
       </section>
 
       <section class="card">
-        <div class="card-head">
-          <h2>Time-of-day profile</h2>
-          <p class="sub">Every sample time in the tracked window, aggregated across all days, with today drawn over it.</p>
+        <div class="card-head row">
+          <div>
+            <h2>Time-of-day profile</h2>
+            <p class="sub" id="tod-sub">Every sample time in the tracked window, aggregated across all days, with today drawn over it.</p>
+          </div>
+          <label class="field" id="tod-field" hidden>
+            <span>Day</span>
+            <select id="tod-select"></select>
+          </label>
         </div>
         <figure class="chart" id="chart-tod"></figure>
       </section>
