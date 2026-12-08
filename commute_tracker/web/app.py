@@ -14,6 +14,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -357,9 +358,16 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
         """Today's commute scored against the trailing baseline."""
         return tracker.report_for(_route_or_404(_resolve(route))).as_dict()
 
+    @app.get("/api/notify")
+    async def api_notify():
+        """Which services pushes go out through. Names only, never credentials."""
+        return {"channels": [notifier.name for notifier in tracker.notifiers]}
+
     @app.post("/api/notify/test")
-    async def api_notify_test(route: str | None = None):
-        """Push today's report right now -- for checking notifier setup."""
+    async def api_notify_test(
+        route: str | None = None, kind: Literal["report", "leave"] = "report"
+    ):
+        """Push today's report or leave time right now -- for checking notifier setup."""
         target = _route_or_404(_resolve(route))
         if not tracker.notifiers:
             raise HTTPException(
@@ -369,6 +377,12 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
                     "and/or PUSHOVER_TOKEN + PUSHOVER_USER"
                 ),
             )
+        if kind == "leave":
+            if target.arrive_by is None:
+                raise HTTPException(
+                    status_code=400, detail="Set an arrival time to be told when to leave"
+                )
+            return {"delivery": await tracker.send_leave_notice(target)}
         return {
             "report": tracker.report_for(target).as_dict(),
             "delivery": await tracker.send_digest(target),

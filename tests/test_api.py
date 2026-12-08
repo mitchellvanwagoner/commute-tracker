@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 
 from commute_tracker.config import Settings
 from commute_tracker.db import Database
+from commute_tracker.notify import Notifier, NtfyNotifier, PushoverNotifier
+from commute_tracker.report import LeaveNotice, Report
 from commute_tracker.routes import RouteStore
 from commute_tracker.web import app as web_app
 from commute_tracker.web.app import create_app
@@ -104,6 +106,50 @@ def test_notify_test_is_refused_when_no_notifier_is_configured(client):
     assert "NTFY_TOPIC" in response.json()["detail"]
 
 
+def test_notify_channels_are_empty_when_none_is_configured(client):
+    client.app.state.tracker.notifiers = []
+    assert client.get("/api/notify").json() == {"channels": []}
+
+
+def test_notify_channels_are_named_without_their_credentials(client):
+    client.app.state.tracker.notifiers = [
+        NtfyNotifier(topic="secret-topic"),
+        PushoverNotifier(token="secret-token", user="secret-user"),
+    ]
+    response = client.get("/api/notify")
+    assert response.json() == {"channels": ["ntfy", "pushover"]}
+    assert "secret" not in response.text
+
+
+class RecordingNotifier(Notifier):
+    name = "recording"
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, report, client):
+        self.sent.append(report)
+
+
+def test_notify_test_sends_the_kind_asked_for(client):
+    notifier = RecordingNotifier()
+    client.app.state.tracker.notifiers = [notifier]
+    client.patch("/api/routes/morning-commute", json={"arrive_by": "08:45"})
+    for kind in ("report", "leave"):
+        response = client.post(f"/api/notify/test?route=morning-commute&kind={kind}")
+        assert response.json()["delivery"] == {"recording": "sent"}
+    assert [type(item) for item in notifier.sent] == [Report, LeaveNotice]
+
+
+def test_a_leave_test_needs_an_arrival_time(client):
+    notifier = RecordingNotifier()
+    client.app.state.tracker.notifiers = [notifier]
+    response = client.post("/api/notify/test?kind=leave")
+    assert response.status_code == 400
+    assert "arrival time" in response.json()["detail"]
+    assert notifier.sent == []
+
+
 def test_static_assets_must_be_revalidated(client):
     """A cached dashboard running stale JavaScript is near-impossible to diagnose."""
     for path in ("/", "/static/app.js", "/static/routes.js", "/static/styles.css"):
@@ -185,7 +231,8 @@ def test_asset_urls_change_when_the_asset_does(client, tmp_path, monkeypatch):
 
     before = assets()
     assert set(before) == {
-        f"/static/{name}" for name in ("styles.css", "charts.js", "routes.js", "app.js")
+        f"/static/{name}"
+        for name in ("styles.css", "charts.js", "routes.js", "notifications.js", "app.js")
     }
     for path, version in before.items():
         assert client.get(f"{path}?v={version}").status_code == 200

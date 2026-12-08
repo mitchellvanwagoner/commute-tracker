@@ -403,3 +403,25 @@ fieldset.days label,
   padding: 4px 12px;
   border-radius: 999px;
 }
+
+/* --- Notifications -------------------------------------------------------- */
+
+.notify-channels { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+.notify-channels.warn { color: var(--critical); }
+
+.notify-route { border-top: 1px solid var(--grid); padding: 14px 0; }
+.notify-route:last-child { padding-bottom: 0; }
+.notify-route h3 { font-size: 13px; margin: 0; }
+.notify-head { margin-bottom: 12px; }
+
+.notify-options { display: flex; flex-wrap: wrap; gap: 4px 40px; }
+.notify-option .checkbox { margin-bottom: 8px; }
+.notify-option .report-hint { margin: -4px 0 12px; }
+.notify-option .report-hint:empty { display: none; }
+.notify-option .button { margin-bottom: 14px; }
+.notify-times { display: flex; gap: 12px; }
+.notify-times .row-field { width: 130px; }
+.notify-times input:disabled { opacity: 0.5; }
+
+.notify-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.notify-actions .test-result { flex: 1 1 200px; }

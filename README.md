@@ -26,6 +26,8 @@ process, and the database sits on a volume so history survives rebuilds.
 - **Daily table** and a **CSV export** of every raw sample.
 - **Today's status** — a colored dot and a plain-English verdict, the same one the
   daily push notification sends.
+- **Notifications** — choose which routes notify your phone, what they send, and
+  at what time and on which days.
 - **Route management** — add, edit, pause and delete routes from the page itself;
   no restart, no editing files.
 
@@ -247,10 +249,11 @@ at a self-hosted or protected instance instead.
 application to get its API token, then set `PUSHOVER_TOKEN` and `PUSHOVER_USER`
 (your user key, on the Pushover dashboard).
 
-Then set the **report time on the route itself**, in the dashboard editor
-("Daily report at"). Pick something after the window closes so the report covers
-the whole window — the log warns you if it does not. Leave it blank for a route
-you do not want notifications about.
+Then turn on **Daily report** for the route in the dashboard's **Notifications**
+card and set its time; the route editor has the same setting. Pick something after the window closes so the report covers
+the whole window — the card tells you if it does not. Leave it off for a route
+you do not want notifications about. **Send on** sets the days, which are the
+tracked days unless you change them.
 
 ### Best time to leave
 
@@ -261,8 +264,8 @@ A second push, through the same services, with that day's best time to leave:
     Leave by 07:57 to arrive by 08:45. The drive is about 48 min.
     Busier than normal, based on today's samples.
 
-In the route editor set **Arrive by** and **Push leave time at**. It always goes
-out at the time you set, on the same days as the daily report; only what it says
+In the **Notifications** card turn on **When to leave**, then set when to send it
+and when to **Arrive by**. It always goes out at the time you set, on the same days as the daily report; only what it says
 changes. The answer is the one the dashboard's leave-by line shows for today at
 that moment: from today's projection once the window has a sample in it, and from
 the usual curve before that. A time shortly after the window opens, but before
@@ -270,7 +273,8 @@ you would normally leave, gets you an answer that knows about today's traffic.
 
 ### Testing delivery
 
-Send a daily report immediately to check it all works:
+Press **Send test** under either notification in the Notifications card to send
+it immediately. To send the daily reports from the command line instead:
 
 ```bash
 docker compose exec commute-tracker python -m commute_tracker notify

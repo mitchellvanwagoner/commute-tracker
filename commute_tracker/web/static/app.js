@@ -226,6 +226,7 @@ function setArriveBy(value) {
         body: JSON.stringify({ arrive_by: value || null }),
       });
       route.arrive_by = saved.arrive_by;
+      Notifications.render(state.routes);
       await refresh();
     } catch (error) {
       $("leave-by").hidden = false;
@@ -470,6 +471,7 @@ async function loadRoutes() {
   select.disabled = state.routes.length < 2;
   renderRouteLine();
   Routes.renderTable(state.routes);
+  Notifications.render(state.routes);
 }
 
 function escapeHtml(value) {
@@ -515,6 +517,7 @@ async function reload() {
 
 async function init() {
   Routes.init();
+  Notifications.init();
   await loadRoutes();
 
   $("route-select").addEventListener("change", (event) => {
