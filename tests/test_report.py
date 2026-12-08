@@ -11,7 +11,6 @@ from commute_tracker.report import (
     build_report,
     classify,
     directions_url,
-    fit_curve,
     weekday_curves,
 )
 
@@ -286,26 +285,16 @@ def test_old_sample_times_outside_the_window_are_not_projected(db, route):
     assert "09:30" not in [p["local_time"] for p in report.projection]
 
 
-def test_the_curve_smooths_noise_out_of_the_usual_profile():
-    """A clean quartic comes back exactly; one jittery clock time is pulled into line."""
-    keys = [f"07:{m:02d}" for m in range(0, 60, 6)]
+def test_a_sharp_peak_is_projected_at_full_height(db, route):
+    """Nine times with one spike, which a smoothed curve would flatten."""
+    today = date(2026, 2, 10)
+    spike = [1500, 1500, 1500, 1500, 3000, 1500, 1500, 1500, 1500]
+    for offset in range(1, 7):
+        add_day(db, route, today - timedelta(days=offset), spike)
+    add_day(db, route, today, [1650, 1650])
 
-    def quartic(i):
-        x = i / 9 * 2 - 1
-        return 1800 + 300 * x - 400 * x**2 + 50 * x**3 + 200 * x**4
-
-    clean = {key: quartic(i) for i, key in enumerate(keys)}
-    for key, value in fit_curve(clean).items():
-        assert value == pytest.approx(clean[key], abs=1e-6)
-
-    noisy = dict(clean)
-    noisy["07:24"] += 300
-    assert abs(fit_curve(noisy)["07:24"] - clean["07:24"]) < 300
-
-
-def test_a_short_profile_drops_the_curve_degree_and_passes_through_every_point():
-    profile = {"07:00": 1200.0, "07:30": 1800.0, "08:00": 1500.0}
-    assert fit_curve(profile) == pytest.approx(profile)
+    report = build_report(db, route, today=today)
+    assert [p["seconds"] for p in report.projection] == pytest.approx([1.1 * s for s in spike])
 
 
 # --- Weekday curves -------------------------------------------------------
@@ -402,6 +391,15 @@ def test_weekday_curves_are_the_ones_the_report_projects_from(db, route):
 def test_there_are_no_weekday_curves_without_enough_history(db, route):
     add_day(db, route, THURSDAY - timedelta(days=1), LIGHT)
     assert weekday_curves(db, route, today=THURSDAY) == []
+
+
+def test_a_weekday_curve_is_the_plain_average_at_each_time(db, route):
+    days = [[1500, 3000, 1500], [1600, 3300, 1400], [1400, 3600, 1600]] * 2
+    for weeks, seconds in enumerate(days, start=1):
+        add_day(db, route, THURSDAY - timedelta(weeks=weeks), seconds)
+    points = curves_on(db, route, THURSDAY)["thu"]["points"]
+    assert [p["seconds"] for p in points] == pytest.approx([1500, 3300, 1500])
+    assert [p["p25_seconds"] for p in points] == pytest.approx([1400, 3000, 1400])
 
 
 def curves_on(db, route, today):

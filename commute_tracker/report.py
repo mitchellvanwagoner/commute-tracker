@@ -6,9 +6,9 @@ normally metronomic flags a smaller absolute slip.
 
 A day still in progress is not scored on its average so far. Traffic builds
 through a commute window, so the first few samples are the fastest of the day
-and their average would call every morning light. Instead a smooth curve is
-fitted to what each clock time usually costs, scaled to today's samples so far,
-and read off at the times still to come to project the whole day.
+and their average would call every morning light. Instead the curve of what each
+clock time usually costs is scaled to today's samples so far, and read off at the
+times still to come to project the whole day.
 
 "Usual" means usual for that day of the week: a Thursday is projected from, and
 judged against, Thursdays. Until there are enough of them to stand alone they
@@ -23,7 +23,6 @@ from statistics import mean, stdev
 from urllib.parse import quote_plus
 
 import numpy as np
-from numpy.polynomial import Polynomial
 
 from .config import Route
 from .db import _percentile
@@ -281,38 +280,17 @@ class Projection:
     points: tuple[dict, ...]
 
 
-# Quartic: enough to bend with a peak that builds and then eases inside the
-# window, without chasing the noise in any single clock time's average.
-CURVE_DEGREE = 4
-
-
-def fit_curve(profile: dict[str, float], degree: int = CURVE_DEGREE) -> dict[str, float]:
-    """Least-squares polynomial through the usual duration at each clock time.
-
-    Returns the smoothed value at each of the profile's own times, which is the
-    only place the curve is ever read: a quartic is well behaved between the
-    points it was fitted to and wild beyond them, and nothing here asks it to
-    extrapolate. The degree drops to fit a profile with only a few times, where
-    it then passes through every point.
-    """
-    keys = sorted(profile, key=_clock_minutes)
-    degree = min(degree, len(keys) - 1)
-    if degree < 1:
-        return dict(profile)
-    xs = np.array([_clock_minutes(key) for key in keys], dtype=float)
-    # Polynomial.fit maps the clock times onto [-1, 1] before fitting; raw
-    # minutes-since-midnight to the fourth power would be ill-conditioned.
-    curve = Polynomial.fit(xs, [profile[key] for key in keys], degree)
-    return {key: float(value) for key, value in zip(keys, curve(xs), strict=True)}
-
-
 def project_day(profile: dict[str, float], today: dict[str, float]) -> Projection | None:
     """Project today's whole-window average from the samples taken so far.
 
     ``profile`` is the usual duration at each clock time; ``today`` is what each
-    clock time measured today. A smooth curve is fitted to the profile, then
-    scaled by the single factor that best matches today's samples (least
-    squares through the origin), and read off at the times still to come.
+    clock time measured today. The profile is scaled by the single factor that
+    best matches today's samples (least squares through the origin), and read
+    off at the times still to come.
+
+    The profile is used as averaged, not smoothed. A low-degree polynomial
+    flattens a short, sharp peak, which costs the projection far more than the
+    noise it removes from an average over several days.
 
     Scaling rather than shifting is what carries the rate of change: a day at
     1.2x the usual curve is also climbing 1.2x as steeply, so a morning that is
@@ -321,19 +299,18 @@ def project_day(profile: dict[str, float], today: dict[str, float]) -> Projectio
 
     Returns None when no measured time has a usual value to compare against.
     """
-    curve = fit_curve(profile)
-    pairs = [(curve[key], seconds) for key, seconds in today.items() if key in curve]
+    pairs = [(profile[key], seconds) for key, seconds in today.items() if key in profile]
     denominator = sum(usual * usual for usual, _ in pairs)
     if not pairs or denominator <= 0:
         return None
     scale = sum(usual * seconds for usual, seconds in pairs) / denominator
 
     points = []
-    for key in sorted(set(curve) | set(today), key=_clock_minutes):
+    for key in sorted(set(profile) | set(today), key=_clock_minutes):
         if key in today:
             points.append({"local_time": key, "seconds": today[key], "measured": True})
         else:
-            projected = max(0.0, scale * curve[key])
+            projected = max(0.0, scale * profile[key])
             points.append({"local_time": key, "seconds": projected, "measured": False})
     return Projection(
         avg_seconds=mean(point["seconds"] for point in points),
@@ -359,7 +336,7 @@ class UsualDay:
     weekday_days: int
     # The weekday's share of the blend, 0 to 1.
     weight: float
-    # Usual duration at each clock time, before smoothing.
+    # Usual duration at each clock time, and the quartiles around it.
     profile: dict[str, float]
     p25: dict[str, float]
     p75: dict[str, float]
@@ -549,8 +526,6 @@ def weekday_curves(
             usual = as_of(today)
         if usual is None:
             continue
-        # Smoothed alike, so the band stays wrapped around the line.
-        line, low, high = (fit_curve(p) for p in (usual.profile, usual.p25, usual.p75))
         curves.append(
             {
                 "weekday": weekday,
@@ -560,11 +535,11 @@ def weekday_curves(
                 "points": [
                     {
                         "local_time": key,
-                        "seconds": line[key],
-                        "p25_seconds": low[key],
-                        "p75_seconds": high[key],
+                        "seconds": usual.profile[key],
+                        "p25_seconds": usual.p25[key],
+                        "p75_seconds": usual.p75[key],
                     }
-                    for key in sorted(line, key=_clock_minutes)
+                    for key in sorted(usual.profile, key=_clock_minutes)
                 ],
                 "actual": {
                     "local_date": day.isoformat(),
