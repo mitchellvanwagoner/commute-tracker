@@ -90,7 +90,7 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
         yield
         await tracker.shutdown()
 
-    app = FastAPI(title="Commute Tracker", version="0.6.0", lifespan=lifespan)
+    app = FastAPI(title="Commute Tracker", version="0.7.0", lifespan=lifespan)
     app.state.tracker = tracker
     app.state.settings = settings
 
