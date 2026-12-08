@@ -176,6 +176,26 @@ def test_update_can_clear_the_report_time(store):
     assert store.update(route.id, {"notify_at": ""}).notify_at is None
 
 
+def test_the_arrival_time_is_kept_across_edits_and_can_be_cleared(store):
+    route = store.create(BASE)
+    assert route.arrive_by is None
+
+    store.update(route.id, {"arrive_by": "08:30"})
+    store.update(route.id, BASE)
+    reloaded = RouteStore(store.path).get(route.id)
+    assert reloaded.arrive_by == time(8, 30)
+    assert reloaded.as_dict()["arrive_by"] == "08:30"
+
+    assert store.update(route.id, {"arrive_by": None}).arrive_by is None
+    assert "arrive_by" not in store.path.read_text(encoding="utf-8")
+
+
+def test_the_leave_push_time_is_stored_and_can_be_cleared(store):
+    route = store.create({**BASE, "arrive_by": "08:30", "leave_notify_at": "07:15"})
+    assert RouteStore(store.path).get(route.id).leave_notify_at == time(7, 15)
+    assert store.update(route.id, {"leave_notify_at": ""}).leave_notify_at is None
+
+
 def test_disabling_keeps_the_route_but_drops_it_from_active(store):
     route = store.create(BASE)
     store.update(route.id, {"enabled": False})

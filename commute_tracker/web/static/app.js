@@ -164,6 +164,76 @@ function actualOverlay(curve) {
   );
 }
 
+const clockMinutes = (hhmm) => {
+  const [hours, mins] = hhmm.split(":").map(Number);
+  return hours * 60 + mins;
+};
+
+/** Where a clock time falls among the chart's rows, as a fractional index. */
+function rowPosition(times, leave) {
+  const at = times.map(clockMinutes);
+  const next = at.findIndex((value) => value >= leave);
+  if (next < 0) return at.length - 1;
+  if (next === 0) return 0;
+  return next - 1 + (leave - at[next - 1]) / (at[next] - at[next - 1]);
+}
+
+/**
+ * The leave-by line for the route's arrival time: fills in the sentence above
+ * the chart, and returns the marker to draw on it, or null for none.
+ *
+ * key is the curve on the chart, a weekday or "all"; times are its rows.
+ */
+function leaveByMarker(stats, key, times, usualSource) {
+  const route = state.routes.find((r) => r.id === state.routeId);
+  const note = $("leave-by");
+  const input = $("arrive-input");
+  $("arrive-field").hidden = !route?.configured;
+  // Not while it is being typed in: a background refresh would undo half a time.
+  if (document.activeElement !== input) input.value = route?.arrive_by ?? "";
+  const found = stats.departures?.[key];
+  note.hidden = !found || !route?.arrive_by;
+  if (note.hidden) return null;
+
+  const source =
+    { projected: "today’s projection", measured: "today’s trips" }[found.source] ?? usualSource;
+  if (found.outside) {
+    note.textContent =
+      `Arriving by ${route.arrive_by} means leaving ${found.outside} ${found.leave}, the ` +
+      `${found.outside === "before" ? "earliest" : "latest"} time on this curve. Based on ${source}.`;
+    return null;
+  }
+  note.textContent =
+    `Leave by ${found.leave} to arrive by ${route.arrive_by}, ` +
+    `a drive of about ${found.drive_whole_minutes} min. Based on ${source}.`;
+  return {
+    position: rowPosition(times, found.leave_minutes),
+    value: found.drive_minutes,
+    label: `Leave by ${found.leave}`,
+  };
+}
+
+/** Save a route's arrival time once the typing has stopped, and redraw the line. */
+let arriveTimer;
+function setArriveBy(value) {
+  const route = state.routes.find((r) => r.id === state.routeId);
+  if (!route) return;
+  clearTimeout(arriveTimer);
+  arriveTimer = setTimeout(async () => {
+    try {
+      const saved = await Routes.api(`/api/routes/${encodeURIComponent(route.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ arrive_by: value || null }),
+      });
+      route.arrive_by = saved.arrive_by;
+      await refresh();
+    } catch (error) {
+      $("leave-by").hidden = false;
+      $("leave-by").textContent = `Could not save the arrival time: ${error.message}`;
+    }
+  }, 500);
+}
+
 function renderTimeOfDay(stats) {
   const curves = stats.weekday_curves ?? [];
   const curve = selectedCurve(stats);
@@ -182,6 +252,13 @@ function renderTimeOfDay(stats) {
   if (!curve) {
     $("tod-sub").textContent =
       "Every sample time in the tracked window, aggregated across all days, with today drawn over it.";
+    const overlay = todayOverlay(stats.time_of_day, stats);
+    const marker = leaveByMarker(
+      stats,
+      "all",
+      stats.time_of_day.map((row) => row.local_time),
+      "the average of all days"
+    );
     Charts.bandChart(
       $("chart-tod"),
       stats.time_of_day.map((row) => ({
@@ -197,7 +274,8 @@ function renderTimeOfDay(stats) {
         tooltip: (row) => `Departing ${row.label}`,
         bandLabel: "Middle half of days at that time",
         lineLabel: "Average at that time",
-        overlay: todayOverlay(stats.time_of_day, stats),
+        overlay,
+        marker,
         overlayLabel: "Today",
         projectedLabel: "Today, projected",
         emptyMessage: "No samples yet.",
@@ -214,6 +292,12 @@ function renderTimeOfDay(stats) {
   if (isToday) overlay = todayOverlay(curve.points, stats);
   else if (curve.actual) overlay = actualOverlay(curve);
   $("tod-sub").textContent = curveSource(curve);
+  const marker = leaveByMarker(
+    stats,
+    curve.weekday,
+    curve.points.map((point) => point.local_time),
+    `the usual ${name}`
+  );
   Charts.bandChart(
     $("chart-tod"),
     curve.points.map((point) => ({
@@ -228,6 +312,7 @@ function renderTimeOfDay(stats) {
       lineLabel: `Usual ${name}`,
       valueLabel: "Usual",
       overlay,
+      marker,
       overlayLabel: isToday || !curve.actual ? "Today" : `This ${name}, ${dayLabel(curve.actual.local_date)}`,
       projectedLabel: "Today, projected",
     }
@@ -406,6 +491,8 @@ function showEmptyState() {
   $("table-wrap").innerHTML = "";
   $("failures-card").hidden = true;
   $("tod-field").hidden = true;
+  $("arrive-field").hidden = true;
+  $("leave-by").hidden = true;
   for (const id of ["chart-daily", "chart-tod", "chart-weekday"]) {
     $(id).innerHTML = '<p class="empty">Nothing to chart yet.</p>';
   }
@@ -447,6 +534,7 @@ async function init() {
     state.todDay = picked === state.stats?.report?.weekday ? null : picked;
     if (state.stats) renderTimeOfDay(state.stats);
   });
+  $("arrive-input").addEventListener("change", (event) => setArriveBy(event.target.value));
   $("table-toggle").addEventListener("click", () => {
     const wrap = $("table-wrap");
     wrap.hidden = !wrap.hidden;

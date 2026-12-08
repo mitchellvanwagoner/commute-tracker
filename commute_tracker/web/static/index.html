@@ -61,11 +61,18 @@
             <h2>Time-of-day profile</h2>
             <p class="sub" id="tod-sub">Every sample time in the tracked window, aggregated across all days, with today drawn over it.</p>
           </div>
-          <label class="field" id="tod-field" hidden>
-            <span>Day</span>
-            <select id="tod-select"></select>
-          </label>
+          <div class="controls">
+            <label class="field" id="arrive-field" hidden>
+              <span>Arrive by</span>
+              <input id="arrive-input" type="time">
+            </label>
+            <label class="field" id="tod-field" hidden>
+              <span>Day</span>
+              <select id="tod-select"></select>
+            </label>
+          </div>
         </div>
+        <p class="leave-by" id="leave-by" role="status" hidden></p>
         <figure class="chart" id="chart-tod"></figure>
       </section>
 
@@ -189,6 +196,14 @@
         <label class="row-field">
           <span>Daily report at (optional)</span>
           <input name="notify_at" type="time">
+        </label>
+        <label class="row-field">
+          <span>Arrive by (optional)</span>
+          <input name="arrive_by" type="time">
+        </label>
+        <label class="row-field">
+          <span>Push leave time at (optional)</span>
+          <input name="leave_notify_at" type="time">
         </label>
       </div>
 

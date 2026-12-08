@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from itertools import pairwise
+from math import ceil
 from statistics import mean, stdev
 from urllib.parse import quote_plus
 
@@ -104,6 +106,8 @@ class Report:
     weekday: str | None = None
     weekday_days: int = 0
     weekday_weight: float = 0.0
+    # The usual seconds at each clock time, before today's samples scale it.
+    usual_profile: dict[str, float] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -625,4 +629,191 @@ def build_report(
         weekday=weekday,
         weekday_days=usual.weekday_days if usual else 0,
         weekday_weight=usual.weight if usual else 0.0,
+        usual_profile=usual.profile if usual else {},
+    )
+
+
+def clock_text(minutes: float) -> str:
+    """``07:42`` for minutes past midnight, rounded down: early beats late."""
+    whole = int(minutes + 1e-6) % (24 * 60)
+    return f"{whole // 60:02d}:{whole % 60:02d}"
+
+
+@dataclass(frozen=True)
+class Departure:
+    """When to leave to arrive on time, read off one curve."""
+
+    arrive_by: time
+    # Minutes past midnight, and minutes on the road.
+    leave_minutes: float
+    drive_minutes: float
+    # "before" or "after" when the real answer is off that end of the curve. The
+    # departure is then the curve's own first or last time, not a guess past it.
+    outside: str | None
+    # "usual", "projected" (today, some of it still to come) or "measured".
+    source: str = "usual"
+
+    @property
+    def leave(self) -> str:
+        return clock_text(self.leave_minutes)
+
+    @property
+    def drive_whole_minutes(self) -> int:
+        """Rounded up, as the departure is rounded down, so the two add up."""
+        return ceil(self.drive_minutes - 1e-6)
+
+    def as_dict(self) -> dict:
+        return {
+            "leave": self.leave,
+            "leave_minutes": self.leave_minutes,
+            "drive_minutes": self.drive_minutes,
+            "drive_whole_minutes": self.drive_whole_minutes,
+            "outside": self.outside,
+            "source": self.source,
+        }
+
+
+def latest_departure(
+    route: Route, curve: dict[str, float], *, source: str = "usual"
+) -> Departure | None:
+    """The latest departure on ``curve`` that still makes ``route.arrive_by``.
+
+    ``curve`` is the drive in seconds at each clock time; leaving between two of
+    them takes a drive between theirs. Only times inside the window count, or a
+    stray sample taken in the evening would stretch the curve out to it.
+
+    Returns None with no arrival time set, or no curve to read.
+    """
+    stops = [
+        (_clock_minutes(key), curve[key] / 60)
+        for key in sorted(curve, key=_clock_minutes)
+        if _in_window(route, key)
+    ]
+    if route.arrive_by is None or not stops:
+        return None
+    target = route.arrive_by.hour * 60 + route.arrive_by.minute
+    last_arrival = sum(stops[-1])
+    # A late window can arrive after midnight.
+    if target < stops[0][0] and target + 24 * 60 <= last_arrival:
+        target += 24 * 60
+
+    def departure(leave: float, drive: float, outside: str | None = None) -> Departure:
+        return Departure(route.arrive_by, leave, drive, outside, source)
+
+    if target >= last_arrival:
+        return departure(*stops[-1], "after" if target > last_arrival else None)
+    # From the end, because traffic clearing quickly can give one arrival time
+    # to several departures, and the latest is the one worth knowing.
+    for (leave, drive), (next_leave, next_drive) in reversed(list(pairwise(stops))):
+        arrive, next_arrive = leave + drive, next_leave + next_drive
+        if arrive <= target:
+            share = (target - arrive) / (next_arrive - arrive)
+            exact = leave + share * (next_leave - leave)
+            return departure(exact, target - exact)
+    return departure(*stops[0], "before")
+
+
+def today_curve(report: Report) -> tuple[dict[str, float], str]:
+    """The best prediction of today's drives in seconds, and what it came from.
+
+    The line the dashboard draws: today's measurements, then the projection. A
+    time missed earlier today is bridged by its neighbours, not projected.
+    """
+    points = report.projection
+    measured = [i for i, point in enumerate(points) if point["measured"]]
+    if not measured:
+        return report.usual_profile, "usual"
+    curve = {
+        point["local_time"]: point["seconds"]
+        for i, point in enumerate(points)
+        if point["measured"] or i > measured[-1]
+    }
+    return curve, "projected" if measured[-1] < len(points) - 1 else "measured"
+
+
+def today_departure(route: Route, report: Report) -> Departure | None:
+    curve, source = today_curve(report)
+    return latest_departure(route, curve, source=source)
+
+
+def departures(
+    route: Route, report: Report, curves: list[dict], time_of_day: list[dict]
+) -> dict[str, dict]:
+    """When to leave on each curve the dashboard can show, by weekday or ``all``."""
+    found = {
+        curve["weekday"]: latest_departure(
+            route, {point["local_time"]: point["seconds"] for point in curve["points"]}
+        )
+        for curve in curves
+    }
+    today = today_departure(route, report)
+    if report.weekday in found:
+        found[report.weekday] = today
+    if today and today.source != "usual":
+        found["all"] = today
+    else:
+        found["all"] = latest_departure(
+            route, {row["local_time"]: row["avg_seconds"] for row in time_of_day}
+        )
+    return {key: departure.as_dict() for key, departure in found.items() if departure}
+
+
+@dataclass(frozen=True)
+class LeaveNotice:
+    """The push that says when to leave today. Delivered like a :class:`Report`."""
+
+    report: Report
+    arrive_by: time
+    # None while there is too little history to predict from.
+    departure: Departure | None
+    # When it is being sent, in minutes past midnight.
+    now_minutes: int
+
+    @property
+    def route_id(self) -> str:
+        return self.report.route_id
+
+    @property
+    def severity(self) -> str:
+        return self.report.severity
+
+    @property
+    def maps_url(self) -> str:
+        return self.report.maps_url
+
+    def _when(self) -> str:
+        return f"{self.departure.outside or 'by'} {self.departure.leave}"
+
+    def title(self) -> str:
+        if self.departure is None:
+            return f"{self.report.route_name}: no leave time yet"
+        return f"Leave {self._when()}: {self.report.route_name}"
+
+    def body(self) -> str:
+        departure = self.departure
+        target = self.arrive_by.strftime("%H:%M")
+        if departure is None:
+            return f"Not enough history yet to predict when to leave to arrive by {target}."
+        lines = [f"Leave {self._when()} to arrive by {target}."]
+        if departure.outside:
+            end = "start" if departure.outside == "before" else "end"
+            lines[0] += f" That is the {end} of the tracked times, so this is as close as it gets."
+        else:
+            lines[0] += f" The drive is about {departure.drive_whole_minutes} min."
+            if int(departure.leave_minutes + 1e-6) < self.now_minutes:
+                lines.append("That time has already passed.")
+        if departure.source == "usual":
+            lines.append("Based on the usual curve; no samples yet today.")
+        else:
+            lines.append(f"{self.report.label}, based on today's samples.")
+        return "\n".join(lines)
+
+
+def leave_notice(route: Route, report: Report, now: datetime) -> LeaveNotice:
+    """Today's best time to leave, as known at ``now`` in the route's timezone."""
+    return LeaveNotice(
+        report=report,
+        arrive_by=route.arrive_by,
+        departure=today_departure(route, report),
+        now_minutes=now.hour * 60 + now.minute,
     )

@@ -100,7 +100,7 @@ p  { margin: 0; }
 .card-head .field select { width: auto; }
 .field > span { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
 
-select, .button {
+select, .field input, .button {
   font: inherit;
   font-size: 13px;
   color: var(--text-primary);
@@ -136,6 +136,8 @@ select, .button {
 .tile .label { font-size: 12px; color: var(--text-secondary); }
 .tile .value { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
 .tile .value .unit { font-size: 13px; font-weight: 500; color: var(--text-muted); margin-left: 2px; }
+
+.leave-by { font-size: 13px; margin-bottom: 12px; }
 
 .chart { margin: 0; width: 100%; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
@@ -182,6 +184,8 @@ th { color: var(--text-muted); font-weight: 500; font-size: 11px; text-transform
   .controls { width: 100%; }
   .field { flex: 1 1 130px; }
   select { width: 100%; }
+  /* Two controls do not fit beside the title on a phone. */
+  .card-head.row:has(.controls) { flex-wrap: wrap; }
 }
 
 /* Today's severity. The dot carries the status color; the wording beside it
@@ -287,7 +291,7 @@ dialog.editor h2 { margin-bottom: 14px; }
 .row-field input:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
 
 .field-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.field-grid + .field-grid { grid-template-columns: repeat(2, 1fr); }
+.days ~ .field-grid { grid-template-columns: repeat(2, 1fr); }
 
 fieldset.days {
   border: 1px solid var(--border);
@@ -323,7 +327,7 @@ fieldset.days label,
 .editor-actions .spacer { flex: 1; }
 
 @media (max-width: 560px) {
-  .field-grid, .field-grid + .field-grid { grid-template-columns: 1fr 1fr; }
+  .field-grid, .days ~ .field-grid { grid-template-columns: 1fr 1fr; }
   .editor-actions .spacer { display: none; }
   .editor-actions { justify-content: flex-end; }
 }

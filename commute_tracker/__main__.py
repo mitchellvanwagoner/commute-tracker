@@ -110,6 +110,13 @@ def cmd_schedule(args) -> int:
                 f"  report  {route.notify_at.strftime('%H:%M')} on "
                 f"{', '.join(route.digest_days)} via {channels}"
             )
+        if route.arrive_by and route.leave_notify_at:
+            channels = ", ".join(n.name for n in tracker.notifiers) or "no notifier configured"
+            print(
+                f"  leave   {route.leave_notify_at.strftime('%H:%M')} on "
+                f"{', '.join(route.digest_days)} via {channels}, "
+                f"to arrive by {route.arrive_by.strftime('%H:%M')}"
+            )
     print(f"\n~{tracker.estimated_calls_per_month()} Routes API calls per month")
     return 0
 

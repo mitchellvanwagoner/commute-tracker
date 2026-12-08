@@ -146,6 +146,8 @@ const Routes = (() => {
       interval_minutes: 15,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
       notify_at: "",
+      arrive_by: "",
+      leave_notify_at: "",
       days: ["mon", "tue", "wed", "thu", "fri"],
       enabled: true,
     };
@@ -158,11 +160,15 @@ const Routes = (() => {
             name: `${source.name ?? "Commute"} (return)`,
             origin: source.destination ?? "",
             destination: source.origin ?? "",
+            // The way home has its own time to arrive, if it has one at all.
+            arrive_by: "",
+            leave_notify_at: "",
           }
         : {}),
     };
     for (const field of ["name", "origin", "destination", "window_start", "window_end",
-                         "interval_minutes", "timezone", "notify_at"]) {
+                         "interval_minutes", "timezone", "notify_at",
+                         "arrive_by", "leave_notify_at"]) {
       form.elements[field].value = values[field] ?? "";
     }
     form.elements.enabled.checked = values.enabled !== false;
@@ -188,6 +194,8 @@ const Routes = (() => {
       interval_minutes: Number(form.elements.interval_minutes.value),
       timezone: form.elements.timezone.value.trim(),
       notify_at: form.elements.notify_at.value || null,
+      arrive_by: form.elements.arrive_by.value || null,
+      leave_notify_at: form.elements.leave_notify_at.value || null,
       days: days.sort((a, b) => DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b)),
       enabled: form.elements.enabled.checked,
     };
@@ -277,6 +285,9 @@ const Routes = (() => {
     event.preventDefault();
     const payload = readForm();
     if (!payload.days.length) return setTestResult("Pick at least one day.", "bad");
+    if (payload.leave_notify_at && !payload.arrive_by) {
+      return setTestResult("Set an arrival time to be told when to leave.", "bad");
+    }
     const button = el("route-save");
     button.disabled = true;
     try {
@@ -378,5 +389,5 @@ ${saved.warning}`);
     }
   }
 
-  return { init, renderTable, openEditor };
+  return { init, renderTable, openEditor, api };
 })();

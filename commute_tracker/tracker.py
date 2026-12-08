@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import date, datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -20,7 +20,12 @@ from .db import Database
 from .geocode import AddressSuggester
 from .maps import BudgetExceededError, MapsError, RoutesClient
 from .notify import Notifier, deliver, notifiers_from_env
-from .report import Report, build_report, weekday_curves
+from .report import (
+    Report,
+    build_report,
+    leave_notice,
+    weekday_curves,
+)
 from .routes import RouteStore
 from .usage import FREE_TIER_AUTOCOMPLETE, PLACES_KINDS, CallBudget
 
@@ -146,12 +151,13 @@ class CommuteTracker:
 
     # ----------------------------------------------------------- daily digest
 
-    def report_for(self, route: Route) -> Report:
+    def report_for(self, route: Route, *, today: date | None = None) -> Report:
         """Score today's commute for one route against its trailing baseline."""
         options = self.settings.notify
         return build_report(
             self.db,
             route,
+            today=today,
             baseline_days=options.baseline_days,
             min_baseline_days=options.min_baseline_days,
             threshold=options.threshold,
@@ -171,6 +177,12 @@ class CommuteTracker:
         """Build today's report for a route and push it to every notifier."""
         report = self.report_for(route)
         return await deliver(report, self.notifiers, timeout=self.settings.request_timeout)
+
+    async def send_leave_notice(self, route: Route, now: datetime | None = None) -> dict[str, str]:
+        """Push today's best time to leave to every notifier."""
+        now = now or datetime.now(route.tzinfo)
+        notice = leave_notice(route, self.report_for(route, today=now.date()), now)
+        return await deliver(notice, self.notifiers, timeout=self.settings.request_timeout)
 
     # -------------------------------------------------------------- schedule
 
@@ -213,6 +225,7 @@ class CommuteTracker:
             route.timezone,
         )
         self._schedule_digest(route)
+        self._schedule_leave_notice(route)
 
     def unschedule_route(self, route_id: str) -> None:
         """Drop every job belonging to a route.
@@ -279,6 +292,41 @@ class CommuteTracker:
             route.notify_at.strftime("%H:%M"),
             ",".join(route.digest_days),
             ", ".join(n.name for n in self.notifiers),
+        )
+
+    def _schedule_leave_notice(self, route: Route) -> None:
+        """Register the leave-time push. It goes out at the set time, whatever it says."""
+        if route.arrive_by is None or route.leave_notify_at is None:
+            return
+        if not self.notifiers:
+            log.warning(
+                "[%s] a leave-time push is set but no notifier is configured "
+                "(set NTFY_TOPIC and/or PUSHOVER_TOKEN + PUSHOVER_USER)",
+                route.id,
+            )
+            return
+        self.scheduler.add_job(
+            self.send_leave_notice,
+            CronTrigger(
+                day_of_week=",".join(route.digest_days),
+                hour=route.leave_notify_at.hour,
+                minute=route.leave_notify_at.minute,
+                # Lets a sample taken on the same minute land first.
+                second=10,
+                timezone=route.tzinfo,
+            ),
+            args=[route],
+            id=f"{route.id}:leave",
+            replace_existing=True,
+            misfire_grace_time=600,
+            max_instances=1,
+        )
+        log.info(
+            "[%s] time to leave for %s pushed at %s on %s",
+            route.id,
+            route.arrive_by.strftime("%H:%M"),
+            route.leave_notify_at.strftime("%H:%M"),
+            ",".join(route.digest_days),
         )
 
     def start(self) -> None:

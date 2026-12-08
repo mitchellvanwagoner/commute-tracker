@@ -66,7 +66,12 @@ EDITABLE = {
     "notify_at",
     "notify_days",
     "enabled",
+    "arrive_by",
+    "leave_notify_at",
 }
+
+# The ones that may be blank, which clears them.
+OPTIONAL = {"notify_at", "notify_days", "arrive_by", "leave_notify_at"}
 
 
 class RouteStore:
@@ -221,6 +226,10 @@ def _to_yaml(route: Route) -> dict:
         entry["notify_at"] = route.notify_at.strftime("%H:%M")
     if route.notify_days:
         entry["notify_days"] = ",".join(route.notify_days)
+    if route.arrive_by:
+        entry["arrive_by"] = route.arrive_by.strftime("%H:%M")
+    if route.leave_notify_at:
+        entry["leave_notify_at"] = route.leave_notify_at.strftime("%H:%M")
     return entry
 
 
@@ -256,7 +265,7 @@ def _clean(payload: dict) -> dict:
     for key, value in payload.items():
         if key not in EDITABLE:
             continue
-        if key in {"notify_at", "notify_days"} and value in ("", None):
+        if key in OPTIONAL and value in ("", None):
             cleaned[key] = None
         elif isinstance(value, str):
             cleaned[key] = value.strip()

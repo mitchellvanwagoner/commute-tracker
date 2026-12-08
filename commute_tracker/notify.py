@@ -1,8 +1,9 @@
 """Push notification delivery.
 
 Two providers ship today -- ntfy and Pushover -- and both are optional: whichever
-ones are configured get the daily report, and if none are, the digest job simply
-does not run. Adding another provider means one more :class:`Notifier` subclass.
+ones are configured get the daily report and the leave-time push, and if none are,
+those jobs simply do not run. Adding another provider means one more
+:class:`Notifier` subclass.
 """
 
 from __future__ import annotations
@@ -13,14 +14,20 @@ from dataclasses import dataclass
 
 import httpx
 
-from .report import Report
+from .report import LeaveNotice, Report
 
 log = logging.getLogger(__name__)
 
-# Pushover's own scale: 1 = high (bypasses quiet hours), 0 = normal, -1 = quiet.
-# ntfy uses 1-5, so each provider maps severity itself.
-_LOUD = {"red"}
-_QUIET = {"grey"}
+
+def _priority(message: Report | LeaveNotice) -> int:
+    """1 = high, 0 = normal, -1 = quiet: Pushover's scale, where 1 bypasses quiet hours.
+
+    Grey is a report with nothing to say. A leave time sent before the day's first
+    sample is grey too, and is the whole point of that push.
+    """
+    if message.severity == "red":
+        return 1
+    return -1 if message.severity == "grey" and isinstance(message, Report) else 0
 
 
 class NotifyError(RuntimeError):
@@ -32,7 +39,7 @@ class Notifier:
 
     name = "notifier"
 
-    async def send(self, report: Report, client: httpx.AsyncClient) -> None:
+    async def send(self, report: Report | LeaveNotice, client: httpx.AsyncClient) -> None:
         raise NotImplementedError
 
 
@@ -46,22 +53,14 @@ class NtfyNotifier(Notifier):
 
     name = "ntfy"
 
-    def _priority(self, severity: str) -> int:
-        """ntfy's 1-5 scale: 4 = high, 3 = default, 2 = low."""
-        if severity in _LOUD:
-            return 4
-        if severity in _QUIET:
-            return 2
-        return 3
-
-    async def send(self, report: Report, client: httpx.AsyncClient) -> None:
+    async def send(self, report: Report | LeaveNotice, client: httpx.AsyncClient) -> None:
         # ntfy's JSON publishing endpoint rather than the header-based one: HTTP
         # header values must be ASCII, and the title carries a severity emoji.
         payload = {
             "topic": self.topic,
             "title": report.title(),
             "message": report.body(),
-            "priority": self._priority(report.severity),
+            "priority": 3 + _priority(report),  # ntfy runs 1-5, with 3 the default
             # The tag renders as a colored dot in the notification list.
             "tags": [
                 {"red": "red_circle", "yellow": "yellow_circle", "green": "green_circle"}.get(
@@ -87,7 +86,7 @@ class PushoverNotifier(Notifier):
 
     name = "pushover"
 
-    async def send(self, report: Report, client: httpx.AsyncClient) -> None:
+    async def send(self, report: Report | LeaveNotice, client: httpx.AsyncClient) -> None:
         payload = {
             "token": self.token,
             "user": self.user,
@@ -95,7 +94,7 @@ class PushoverNotifier(Notifier):
             "message": report.body(),
             "url": report.maps_url,
             "url_title": "Open in Google Maps",
-            "priority": 1 if report.severity in _LOUD else (-1 if report.severity in _QUIET else 0),
+            "priority": _priority(report),
         }
         response = await client.post(self.api_url, data=payload)
         if response.status_code >= 400:
@@ -129,9 +128,9 @@ def notifiers_from_env() -> list[Notifier]:
 
 
 async def deliver(
-    report: Report, notifiers: list[Notifier], *, timeout: float = 15.0
+    report: Report | LeaveNotice, notifiers: list[Notifier], *, timeout: float = 15.0
 ) -> dict[str, str]:
-    """Send one report through every notifier. Returns per-provider status.
+    """Send one report or notice through every notifier. Returns per-provider status.
 
     A provider that fails is logged and reported, never raised: one dead channel
     must not stop the others, nor take the scheduler down with it.
@@ -148,7 +147,7 @@ async def deliver(
                 results[notifier.name] = f"failed: {exc}"
             else:
                 log.info(
-                    "[%s] sent %s report for %s", notifier.name, report.severity, report.route_id
+                    "[%s] sent for %s: %s", notifier.name, report.route_id, report.title()
                 )
                 results[notifier.name] = "sent"
     return results

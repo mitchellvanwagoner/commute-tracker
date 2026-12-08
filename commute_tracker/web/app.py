@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from ..config import ConfigError, Route, Settings, load_settings
 from ..geocode import GeocodeError
 from ..maps import MapsError
+from ..report import departures
 from ..routes import EDITABLE
 from ..tracker import CommuteTracker
 
@@ -279,18 +280,26 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
         db = tracker.db
         configured = tracker.store.get(route_id)
         today = datetime.now(configured.tzinfo).date() if configured else None
+        report = tracker.report_for(configured) if configured else None
+        curves = tracker.weekday_curves_for(configured) if configured else []
+        time_of_day = db.time_of_day_stats(route_id, days=days, today=today)
         return {
             "route_id": route_id,
             "days": days,
-            "report": tracker.report_for(configured).as_dict() if configured else None,
+            "report": report.as_dict() if report else None,
             "summary": db.summary(route_id, days=days, today=today),
             "daily": db.daily_stats(route_id, days=days, today=today),
-            "time_of_day": db.time_of_day_stats(route_id, days=days, today=today),
+            "time_of_day": time_of_day,
             "weekday": db.weekday_stats(route_id, days=days, today=today),
             # What the projection is read from, one curve per weekday. These keep
             # their own lookback: ``days`` is the range being browsed, and a
             # 7-day view must not change what a normal Monday is.
-            "weekday_curves": tracker.weekday_curves_for(configured) if configured else [],
+            "weekday_curves": curves,
+            # Worked out here, not in the page, so the line on the chart and the
+            # leave-time push are the same answer.
+            "departures": departures(configured, report, curves, time_of_day)
+            if configured
+            else {},
             # Drawn over the time-of-day profile, so today can be read against
             # the usual curve as it happens.
             "today": db.samples(route_id, since=today.isoformat(), until=today.isoformat())

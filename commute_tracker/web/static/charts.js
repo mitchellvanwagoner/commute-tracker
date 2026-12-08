@@ -160,6 +160,9 @@ const Charts = (() => {
    * row, `{ value, measured }` or null for a gap. Measured points are solid with
    * markers; the unmeasured ones are a dashed projection continuing from them.
    *
+   * `marker`, if given, is one labelled vertical line: `{ position, value, label }`,
+   * where `position` is a row index and may fall between two rows.
+   *
    * `lo`/`hi` are what gets shaded -- the quartiles, so the shape reads as the
    * typical range rather than being stretched by one freak trip. `min`/`max`
    * are the outright extremes: reported in the tooltip, deliberately not drawn.
@@ -176,6 +179,7 @@ const Charts = (() => {
       overlay = null,
       overlayLabel = "Today",
       projectedLabel = "Projected",
+      marker = null,
     } = options;
 
     container.innerHTML = "";
@@ -190,6 +194,7 @@ const Charts = (() => {
       grid: cssVar(container, "--grid"),
       axis: cssVar(container, "--axis"),
       muted: cssVar(container, "--text-muted"),
+      primary: cssVar(container, "--text-primary"),
       surface: cssVar(container, "--surface-1"),
     };
 
@@ -202,7 +207,8 @@ const Charts = (() => {
       ])
     );
 
-    const margin = { top: 14, right: 16, bottom: 34, left: 52 };
+    // A marker's label sits above the plot, clear of the lines.
+    const margin = { top: marker ? 24 : 14, right: 16, bottom: 34, left: 52 };
     const geo = frame(container, { margin });
     const { svg, innerW, innerH } = geo;
 
@@ -267,6 +273,7 @@ const Charts = (() => {
     }
 
     if (hasOverlay) drawOverlay(svg, overlay, xAt, yAt, colors);
+    if (marker) drawMarker(svg, marker, geo, margin, xAt, yAt, colors);
 
     xLabels(svg, geo, margin, rows.map((r) => r.label), xAt, colors);
 
@@ -369,6 +376,43 @@ const Charts = (() => {
         })
       );
     }
+  }
+
+  /** A labelled vertical line, with a dot where it meets the curve it came from. */
+  function drawMarker(svg, marker, geo, margin, xAt, yAt, colors) {
+    const x = xAt(marker.position);
+    svg.append(
+      el("line", {
+        x1: x,
+        x2: x,
+        y1: margin.top - 6,
+        y2: margin.top + geo.innerH,
+        stroke: colors.primary,
+        "stroke-width": 2,
+      }),
+      el("circle", {
+        cx: x,
+        cy: yAt(marker.value),
+        r: 5,
+        fill: colors.primary,
+        stroke: colors.surface,
+        "stroke-width": 2,
+      })
+    );
+    // Kept inside the plot when the line is near either end.
+    const room = 45;
+    const anchor =
+      x < margin.left + room ? "start" : x > margin.left + geo.innerW - room ? "end" : "middle";
+    const label = el("text", {
+      x,
+      y: margin.top - 11,
+      "text-anchor": anchor,
+      fill: colors.primary,
+      "font-size": 12,
+      "font-weight": 600,
+    });
+    label.textContent = marker.label;
+    svg.append(label);
   }
 
   function overlayRow(point, overlayLabel, projectedLabel, formatValue, unit) {

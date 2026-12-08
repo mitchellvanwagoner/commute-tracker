@@ -18,7 +18,10 @@ process, and the database sits on a volume so history survives rebuilds.
 - **Time-of-day profile** — the usual curve for each day of the week, opening on
   today's with today drawn over it. Pick an earlier day to see how it went this
   week against its usual curve (the week starts over on Monday), or all days
-  together. This is the chart that answers "what time should I leave?"
+  together. This is the chart that answers "what time should I leave?" Set
+  **Arrive by** and it draws a line at the latest departure that gets you there
+  in time, read from today's projection, or from the usual curve before today's
+  first sample and on every other day.
 - **Average by weekday** — which day of the week costs you the most.
 - **Daily table** and a **CSV export** of every raw sample.
 - **Today's status** — a colored dot and a plain-English verdict, the same one the
@@ -249,7 +252,25 @@ Then set the **report time on the route itself**, in the dashboard editor
 the whole window — the log warns you if it does not. Leave it blank for a route
 you do not want notifications about.
 
-Send one immediately to check it all works:
+### Best time to leave
+
+A second push, through the same services, with that day's best time to leave:
+
+    Leave by 07:57: Morning commute
+
+    Leave by 07:57 to arrive by 08:45. The drive is about 48 min.
+    Busier than normal, based on today's samples.
+
+In the route editor set **Arrive by** and **Push leave time at**. It always goes
+out at the time you set, on the same days as the daily report; only what it says
+changes. The answer is the one the dashboard's leave-by line shows for today at
+that moment: from today's projection once the window has a sample in it, and from
+the usual curve before that. A time shortly after the window opens, but before
+you would normally leave, gets you an answer that knows about today's traffic.
+
+### Testing delivery
+
+Send a daily report immediately to check it all works:
 
 ```bash
 docker compose exec commute-tracker python -m commute_tracker notify
@@ -259,7 +280,8 @@ docker compose exec commute-tracker python -m commute_tracker notify
 
 The **Routes** card on the dashboard is where routes are added, edited, paused
 and deleted. Each one has two addresses, a tracking window, how often to check
-inside it, which days, a timezone and an optional daily report time.
+inside it, which days, a timezone, an optional daily report time, and an optional
+arrival time with a push of when to leave.
 
 Every change is **written straight to `routes.yml`**, so routes survive a
 restart, a rebuild, or the database being deleted. By default that file sits

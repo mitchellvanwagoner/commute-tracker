@@ -25,6 +25,8 @@ routes:
     window_start: "07:00"
     window_end: "09:00"
     notify_at: "09:30"
+    arrive_by: "08:45"
+    leave_notify_at: "07:15"
     enabled: true
 
   - id: evening-commute

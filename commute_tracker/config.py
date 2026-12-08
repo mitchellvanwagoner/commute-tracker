@@ -118,6 +118,10 @@ class Route:
     notify_at: time | None = None
     notify_days: list[str] | None = None
     enabled: bool = True
+    # When to be there; the leave-by line and the leave-time push work back from it.
+    arrive_by: time | None = None
+    # When to push that day's best time to leave.
+    leave_notify_at: time | None = None
 
     def __post_init__(self) -> None:
         if self.window_end <= self.window_start:
@@ -170,7 +174,7 @@ class Route:
 
     @property
     def digest_days(self) -> list[str]:
-        """Days the daily report goes out; the tracked days unless overridden."""
+        """Days the pushes go out; the tracked days unless overridden."""
         return self.notify_days or self.days
 
     def sample_times(self) -> list[time]:
@@ -205,6 +209,10 @@ class Route:
             notify_at=parse_time(merged["notify_at"]) if merged.get("notify_at") else None,
             notify_days=parse_days(merged["notify_days"]) if merged.get("notify_days") else None,
             enabled=bool(merged.get("enabled", True)),
+            arrive_by=parse_time(merged["arrive_by"]) if merged.get("arrive_by") else None,
+            leave_notify_at=parse_time(merged["leave_notify_at"])
+            if merged.get("leave_notify_at")
+            else None,
         )
 
     @classmethod
@@ -250,6 +258,10 @@ class Route:
         row["days"] = self.days
         row["notify_days"] = self.notify_days
         row["enabled"] = self.enabled
+        row["arrive_by"] = self.arrive_by.strftime("%H:%M") if self.arrive_by else None
+        row["leave_notify_at"] = (
+            self.leave_notify_at.strftime("%H:%M") if self.leave_notify_at else None
+        )
         row["samples_per_day"] = len(self.sample_times())
         return row
 
