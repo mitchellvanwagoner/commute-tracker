@@ -7,14 +7,16 @@ container serves the dashboard and collects the samples.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from ..config import ConfigError, Route, Settings, load_settings
@@ -45,6 +47,23 @@ class _RevalidatingStatic(StaticFiles):
         response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-cache"
         return response
+
+
+def _render_index() -> str:
+    """The dashboard page, with each asset's URL carrying a hash of its contents.
+
+    ``no-cache`` only works if everything on the way to the browser honours it,
+    and a caching proxy may not. Then an upgrade serves the new page with the
+    old scripts: controls appear that nothing fills in. A URL that changes with
+    the file cannot be answered from a copy of the old one.
+    """
+
+    def stamp(match: re.Match) -> str:
+        digest = hashlib.sha256((STATIC_DIR / match[1]).read_bytes()).hexdigest()[:12]
+        return f'"/static/{match[1]}?v={digest}"'
+
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return re.sub(r'"/static/([\w.-]+)"', stamp, html)
 
 
 def _clean_preview(payload: dict) -> dict:
@@ -348,7 +367,7 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
 
     @app.get("/")
     async def index():
-        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(_render_index(), headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", _RevalidatingStatic(directory=STATIC_DIR), name="static")
     return app

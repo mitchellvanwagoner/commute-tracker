@@ -1,3 +1,5 @@
+import re
+import shutil
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -6,6 +8,7 @@ from fastapi.testclient import TestClient
 from commute_tracker.config import Settings
 from commute_tracker.db import Database
 from commute_tracker.routes import RouteStore
+from commute_tracker.web import app as web_app
 from commute_tracker.web.app import create_app
 
 TZ = timezone(timedelta(hours=-8))
@@ -168,3 +171,26 @@ def test_stats_carries_todays_samples_for_the_overlay(client):
 
 def test_stats_has_no_weekday_curves_before_there_is_a_baseline(client):
     assert client.get("/api/stats").json()["weekday_curves"] == []
+
+
+def test_asset_urls_change_when_the_asset_does(client, tmp_path, monkeypatch):
+    """A proxy that ignores no-cache must not pair a new page with old scripts."""
+    static = tmp_path / "static"
+    shutil.copytree(web_app.STATIC_DIR, static)
+    monkeypatch.setattr(web_app, "STATIC_DIR", static)
+
+    def assets():
+        urls = re.findall(r'(?:src|href)="(/static/[^"]+)"', client.get("/").text)
+        return dict(url.split("?v=") for url in urls)
+
+    before = assets()
+    assert set(before) == {
+        f"/static/{name}" for name in ("styles.css", "charts.js", "routes.js", "app.js")
+    }
+    for path, version in before.items():
+        assert client.get(f"{path}?v={version}").status_code == 200
+
+    with (static / "app.js").open("a") as script:
+        script.write("// changed")
+    after = assets()
+    assert {path for path in before if before[path] != after[path]} == {"/static/app.js"}
